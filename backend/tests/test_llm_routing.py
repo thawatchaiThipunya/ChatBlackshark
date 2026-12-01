@@ -82,7 +82,17 @@ class RoutingTests(unittest.TestCase):
             self.assertIn("one blank line between paragraphs", prompt)
             self.assertIn("single paragraph", prompt)
             self.assertIn("brand, model, or product category", prompt)
-            self.assertIn("one blank line between catalog bullets", prompt)
+            self.assertIn("no blank lines between items", prompt)
+
+    @patch("backend.app.engine_v2.openrouter_complete")
+    def test_final_answer_compacts_steps_without_joining_separate_lists(self, complete):
+        complete.return_value = json.dumps({"answer":
+            "ทำตามนี้ครับ\n\n1. เปิดแอป\n\n2. เลือกอุปกรณ์\n\n3. กดเชื่อมต่อ\n\n"
+            "1. เปิดการตั้งค่า\n\nถ้าติดตรงไหนสอบถามได้ครับ"}, ensure_ascii=False)
+        answer, _ = GeminiAnswerer(FakeStore()).answer(
+            "เชื่อมอุปกรณ์ยังไง", "เปิดแอป เลือกอุปกรณ์ กดเชื่อมต่อ และเปิดการตั้งค่า")
+        self.assertEqual(answer, "ทำตามนี้ครับ\n\n1. เปิดแอป\n2. เลือกอุปกรณ์\n3. กดเชื่อมต่อ\n\n"
+                                "1. เปิดการตั้งค่า\n\nถ้าติดตรงไหนสอบถามได้ครับ")
 
     def test_gemini_uses_configured_model(self):
         store = FakeStore("gemini")

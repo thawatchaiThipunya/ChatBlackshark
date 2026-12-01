@@ -66,9 +66,11 @@ class ShopScopeTests(unittest.TestCase):
         }
         fixture = {
             "products": [
-                {"name": "BS Watch", "description": "watch facts", "source": {"file": "blackshark.xlsx", "sheet": "Products", "cell": "B3"}},
+                {"name": "BS Watch", "description": "watch facts", "source": {"file": "blackshark.xlsx", "sheet": "Products", "cell": "B3",
+                    "product_url": "https://shopee.co.th/product/222/333", "url_source": {"cell": "D3"}}},
                 {"name": "BS Watch", "description": "stale facts", "source": {"file": "blackshark.xlsx", "sheet": "Products", "cell": "B3"}},
-                {"name": "BS Watch", "description": "another listing", "source": {"file": "blackshark.xlsx", "sheet": "Products", "cell": "B4"}},
+                {"name": "BS Watch", "description": "another listing", "source": {"file": "blackshark.xlsx", "sheet": "Products", "cell": "B4",
+                    "product_url": "https://shopee.co.th/product/111/444"}},
                 {"name": "BS Watch", "description": "same name, other shop", "source": {"file": "other.xlsx"}},
                 {"name": "Unattributed", "description": "unknown facts", "source": {}},
             ],
@@ -92,7 +94,10 @@ class ShopScopeTests(unittest.TestCase):
         self.assertEqual(scope["shop_name"], "Black Shark Thailand")
         self.assertEqual([row["name"] for row in knowledge["products"]], ["BS Watch", "BS Watch"])
         self.assertEqual(knowledge["products"][0]["description"], "watch facts")
+        self.assertNotIn("product_url", knowledge["products"][0]["source"])
+        self.assertNotIn("url_source", knowledge["products"][0]["source"])
         self.assertEqual(knowledge["products"][1]["description"], "another listing")
+        self.assertEqual(knowledge["products"][1]["source"]["product_url"], "https://shopee.co.th/product/111/444")
         self.assertEqual([row["model_name"] for row in knowledge["faqs"]], ["BS Watch"])
         self.assertIsNone(store.resolve_shop_scope("shopee", "222"))
         self.assertIsNone(store.resolve_shop_scope("lazada", "111"))

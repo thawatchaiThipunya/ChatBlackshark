@@ -1022,7 +1022,8 @@ class IntentFlowTests(unittest.TestCase):
                 return json.dumps({"intent": "compatibility", "topic": "LINE calling", "needs": ["LINE calls on iOS"],
                                    "product_names": ["Black Shark RUN"], "unresolved": False})
             if "Select every FAQ" in prompt:
-                return '{"indices":[0]}'
+                self.assertIn("A troubleshooting symptom", prompt)
+                return '{"indices":[]}'
             if "ANSWER REVIEW" in prompt:
                 return '{"answer":"Black Shark RUN รับสาย LINE บน iOS ได้ครับ ส่วน Android ยังอยู่ระหว่างการพัฒนา"}'
             return "Black Shark RUN รับสาย LINE ผ่านนาฬิกาบน iOS ได้ครับ ส่วน Android ยังอยู่ระหว่างการพัฒนา"
@@ -1045,8 +1046,67 @@ class IntentFlowTests(unittest.TestCase):
         self.assertIn("รับสาย LINE บน iOS ได้", result["answer"])
         self.assertIn(product_facts, prompts[-1])
         self.assertFalse(any("FAQ_EVIDENCE" in prompt for prompt in prompts))
-        self.assertFalse(any("Select every FAQ" in prompt for prompt in prompts))
+        self.assertTrue(any("Select every FAQ" in prompt for prompt in prompts))
         self.assertEqual(result["sources"], [{}])
+
+    def test_compatibility_uses_direct_product_faq_with_category_suffix(self):
+        prompts = []
+        answer = "ใช้กับ iPhone Duo ได้ รองรับชาร์จเร็วสูงสุด 60W ครับ"
+
+        def generate(key, prompt):
+            prompts.append(prompt)
+            if "Return ONLY JSON with keys: intent" in prompt:
+                return json.dumps({"intent": "compatibility", "topic": "iPhone Duo charger compatibility",
+                                   "needs": ["whether the charger works with iPhone Duo"],
+                                   "product_names": ["CUKTECH AD1404T"], "faq_question": False,
+                                   "unresolved": False})
+            if "Select every FAQ" in prompt:
+                self.assertNotIn("AD1404U", prompt.split("\nFAQS:", 1)[1])
+                return '{"indices":[0]}'
+            if "ANSWER REVIEW" in prompt:
+                return json.dumps({"answer": answer}, ensure_ascii=False)
+            return json.dumps({"answer": answer}, ensure_ascii=False)
+
+        product = {"name": "CUKTECH AD1404T", "category": "หัวชาร์จ",
+                   "description": "USB-C จ่ายไฟสูงสุด 140W", "source": {"file": "cuktech.xlsx"}}
+        faq = {"model_name": "CUKTECH AD1404T (หัวชาร์จ)",
+               "question": "ใช้กับ iPhone Duo ได้ไหม? (ไอโฟน ดูโอ้)",
+               "answer": "ใช้ได้ รองรับชาร์จเร็วสูงสุด 60W",
+               "source": {"file": "cuktech.xlsx", "cell": "C42"}}
+        products = [product, {**product, "name": "CUKTECH AD1404T (หัวชาร์จ)"},
+                    {**product, "name": "CUKTECH AD1404U (หัวชาร์จ)"}]
+        other_faq = {**faq, "model_name": "CUKTECH AD1404U (หัวชาร์จ)", "answer": "ไม่รองรับ"}
+        engine = self.engine(products, generate, [faq, other_faq])
+        engine.store.runtime_config = lambda: {}
+
+        result = engine.answer("ใช้กับ iPhone Duo ได้ไหมครับ", product_name="CUKTECH AD1404T")
+
+        self.assertEqual(result["status"], "answered")
+        self.assertIn("60W", result["answer"])
+        self.assertEqual(result["matched_question"], faq["question"])
+        self.assertIn(faq["source"], result["sources"])
+        self.assertTrue(any("Select every FAQ" in prompt for prompt in prompts))
+        self.assertTrue(any("FAQ_EVIDENCE" in prompt for prompt in prompts))
+
+    def test_compatibility_repairs_unverified_device_numbers_without_adding_wattage(self):
+        prompts = []
+        def generate(key, prompt):
+            prompts.append(prompt)
+            answer = "ยังยืนยันความเร็วเต็มของ Mi 17 Ultra ไม่ได้ครับ"
+            if prompt.startswith("Repair the answer"):
+                answer = "ยังยืนยันความเร็วเต็มของมือถือรุ่นนี้ไม่ได้ครับ หัวชาร์จจ่ายได้สูงสุด 140W"
+            return json.dumps({"answer": answer}, ensure_ascii=False)
+
+        store = FakeStore([])
+        store.runtime_config = lambda: {}
+        answer, reason = GeminiAnswerer(store, generate).answer(
+            "Mi 17 Ultra ชาร์จเต็มความเร็วไหม", "หัวชาร์จจ่ายได้สูงสุด 140W", intent="compatibility")
+
+        self.assertEqual(reason, "llm_grounded")
+        self.assertIn("ยังยืนยัน", answer)
+        self.assertIn("140W", answer)
+        self.assertNotIn("17", answer)
+        self.assertEqual(len(prompts), 3)
 
     def test_store_support_answers_from_relevant_product_faq_before_escalating(self):
         prompts = []

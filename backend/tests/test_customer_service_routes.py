@@ -188,7 +188,7 @@ def test_brand_inventory_and_missing_brand_alternatives_are_category_scoped():
     ("models", "ร้านมีรุ่นอะไรบ้าง", ["Model One", "Model Two"]),
     ("categories", "ร้านมีหมวดสินค้าอะไรบ้าง", ["watch", "audio"]),
 ])
-def test_catalog_lists_leave_a_blank_line_between_bullets(kind, question, items):
+def test_catalog_lists_use_compact_bullets_and_vary_the_opening(kind, question, items):
     products = [{"name": "Model One", "brand": "Watch Brand", "category": "watch"},
                 {"name": "Model Two", "brand": "Audio Brand", "category": "audio"}]
     engine = ProductChatEngine(store=Store(products),
@@ -196,9 +196,13 @@ def test_catalog_lists_leave_a_blank_line_between_bullets(kind, question, items)
 
     reply = engine.answer(question)
 
-    heading, *bullets = reply["answer"].split("\n\n")
+    heading, bullets = reply["answer"].split("\n\n")
     assert heading
-    assert bullets == [f"- {item}" for item in items]
+    assert bullets.splitlines() == [f"- {item}" for item in items]
+    followup = engine.answer(question, history=[{"role": "assistant", "content": reply["answer"]}])
+    followup_heading, followup_bullets = followup["answer"].split("\n\n")
+    assert heading != followup_heading
+    assert bullets == followup_bullets
 
 
 def test_bundle_keeps_product_id_and_title_together_when_a_child_has_no_title():
@@ -248,15 +252,86 @@ def test_model_sku_does_not_pass_as_order_reference():
     assert main._extract_order_number("ขอเคลมออเดอร์ 261128AB12CDEF ครับ") == "261128AB12CDEF"
 
 
-def test_spec_evidence_excludes_faq_content_and_labels():
+@pytest.mark.parametrize("selected_indexes", [[], [0]])
+def test_spec_evidence_combines_description_with_only_selected_faqs(selected_indexes):
     product = {"name": "Model One", "description": "SPEC DESCRIPTION"}
     faq = {"model_name": "Model One", "question": "FAQ QUESTION", "answer": "FAQ SOURCE"}
     answerer = PlannedAnswerer("product_info", product_names=["Model One"], faq_question=False)
+    answerer.select_faqs = Mock(return_value=(selected_indexes, "faq_selected"))
     engine = ProductChatEngine(store=Store([product], [faq]), answerer=answerer)
-    engine.answer("ขอสเปครุ่น Model One")
+    reply = engine.answer("ขอสเปครุ่น Model One")
+    answerer.select_faqs.assert_called_once()
     assert "SPEC DESCRIPTION" in answerer.evidence
-    assert "FAQ SOURCE" not in answerer.evidence
+    assert ("FAQ SOURCE" in answerer.evidence) == bool(selected_indexes)
+    assert reply["matched_question"] == (faq["question"] if selected_indexes else None)
     assert "FAQ_MODEL_LABELS" not in answerer.evidence
+
+
+def test_exact_spec_uses_only_the_active_shop_rows_for_the_same_model():
+    product = {"name": "Model One", "description": "Bluetooth: 5.4", "source": {"file": "a.xlsx"}}
+    other_product = {**product, "description": "Wi-Fi: 802.11ax", "source": {"file": "b.xlsx"}}
+    answerer = PlannedAnswerer("product_info", product_names=["Model One"], faq_question=False)
+    current_store = Store([product])
+    other_store = Store([other_product])
+    other_store.scope = {**current_store.scope, "shop_id": "2"}
+    current_shop = ProductChatEngine(store=current_store, answerer=answerer)
+    other_shop = ProductChatEngine(store=other_store, answerer=answerer)
+    question = "Model One ขอรายละเอียดเรื่อง Wi-Fi หน่อยครับ"
+
+    other_reply = other_shop.answer(question)
+    current_reply = current_shop.answer(question)
+
+    assert "802.11ax" in other_reply["answer"]
+    assert other_reply["sources"] == [{"file": "b.xlsx"}]
+    assert "802.11ax" not in current_reply["answer"]
+    assert current_reply["sources"] == [{"file": "a.xlsx"}]
+    assert "802.11ax" not in answerer.evidence
+
+
+def test_conflicting_exact_spec_rows_continue_to_grounded_answer():
+    products = [{"name": "Model One", "description": "Bluetooth: 5.4"},
+                {"name": "Model One", "description": "Bluetooth: 5.3"}]
+    answerer = PlannedAnswerer("product_info", product_names=["Model One"], faq_question=False)
+    engine = ProductChatEngine(store=Store(products), answerer=answerer)
+    engine.answer("Model One ขอรายละเอียดเรื่อง Bluetooth หน่อยครับ")
+
+    assert "Bluetooth: 5.4" in answerer.evidence
+    assert "Bluetooth: 5.3" in answerer.evidence
+
+
+@pytest.mark.parametrize(("intent", "field", "description", "value"), [
+    ("product_search", "อุปกรณ์ภายในกล่อง", "อุปกรณ์ภายในกล่อง: เครื่องโกนหนวดและคู่มือ", "เครื่องโกนหนวดและคู่มือ"),
+    ("product_info", "- มีให้เลือก 2 สี", "- มีให้เลือก 2 สี: สีดำและสีฟ้า", "สีดำและสีฟ้า"),
+    ("product_info", "ขนาดภาพที่ฉาย", "ขนาดภาพที่ฉาย: 40 - 120 นิ้ว_x000d_", "40 - 120 นิ้ว"),
+])
+def test_explicit_scoped_field_requires_documented_value(intent, field, description, value):
+    product = {"name": "Model One", "description": description, "source": {"file": "shop.xlsx"}}
+    answerer = PlannedAnswerer(intent, product_names=["Model One"] if intent == "product_info" else [],
+                              requested_brand="Model",
+                              product_recommendation_request=intent == "product_search", faq_question=False)
+    reply = ProductChatEngine(store=Store([product]), answerer=answerer).answer(
+        f"Model One ขอรายละเอียดเรื่อง {field} หน่อยครับ")
+
+    assert reply["intent"] == "product_info"
+    assert value in reply["answer"]
+    assert "_x000d_" not in reply["answer"]
+    assert reply["sources"] == [{"file": "shop.xlsx"}]
+
+
+def test_exact_spec_faq_wins_over_similarly_worded_output_faq():
+    product = {"name": "Model One", "description": "พาวเวอร์แบงก์", "source": {"file": "shop.xlsx"}}
+    incoming = {"model_name": "Model One", "question": "ชาร์จเข้าได้กี่วัตต์?", "answer": "รับไฟสูงสุด 90W",
+                "source": {"file": "shop.xlsx", "cell": "C4"}}
+    outgoing = {**incoming, "question": "จ่ายไฟได้กี่วัตต์?", "answer": "จ่ายไฟสูงสุด 120W"}
+    answerer = PlannedAnswerer("product_info", product_names=["Model One"], faq_question=False)
+    answerer.select_faqs = Mock(side_effect=AssertionError("Exact FAQ should be selected without another call"))
+    engine = ProductChatEngine(store=Store([product], [outgoing, incoming]), answerer=answerer)
+
+    reply = engine.answer("Model One ชาร์จเข้าได้กี่วัตต์?")
+
+    assert reply["matched_question"] == incoming["question"]
+    assert "90W" in answerer.evidence
+    assert "120W" not in answerer.evidence
 
 
 def test_spare_part_model_must_match_verified_compatible_model():

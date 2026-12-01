@@ -146,6 +146,22 @@ class SupabaseStore:
         unique_products = []
         for row in products:
             source = row.get("source") or {}
+            product_url = source.get("product_url")
+            if scope["platform"] == "shopee" and isinstance(product_url, str) and product_url:
+                try:
+                    url = urllib.parse.urlsplit(product_url)
+                    path = url.path.strip("/").split("/")
+                    host = url.hostname
+                except ValueError:
+                    host, path = None, []
+                # File membership authorizes the facts, while a listing URL must belong to this shop.
+                same_listing_shop = (host in {"shopee.co.th", "www.shopee.co.th"}
+                                     and len(path) >= 3 and path[0] in {"product", "opaanlp"}
+                                     and path[1] == scope["shop_id"] and path[2].isdigit())
+                if not same_listing_shop:
+                    source = {key: value for key, value in source.items()
+                              if key not in {"product_url", "url_source"}}
+                    row = {**row, "source": source}
             cell = str(source.get("cell") or "") if isinstance(source, dict) else ""
             if cell:
                 identity = (str(source.get("file") or ""), str(source.get("sheet") or ""), cell,
