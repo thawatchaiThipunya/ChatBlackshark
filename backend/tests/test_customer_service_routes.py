@@ -444,3 +444,59 @@ def test_spare_part_can_recommend_the_listed_accessory_when_it_is_in_the_detecte
     engine = ProductChatEngine(store=Store(products), answerer=SpareAnswerer(
         "spare_part", category="charger", product_names=["Model One", "Charge Cable Z"]))
     assert engine.answer("ร้านมีสายชาร์จของ Model One ขายแยกไหมครับ")["reason"] == "source_match"
+
+
+def test_troubleshooting_sends_existing_flag_after_all_documented_methods_fail():
+    import json
+    from backend.app.engine_v2 import GeminiAnswerer
+
+    steps = ["ชาร์จด้วยสายเดิม", "กดปุ่มเปิดเครื่องค้าง 10 วินาที", "เปลี่ยนอะแดปเตอร์"]
+    history = [
+        {"role": "user", "content": "Model One เปิดไม่ติด"},
+        {"role": "assistant", "content": steps[0]},
+        {"role": "user", "content": "ลองแล้วไม่หาย"},
+        {"role": "assistant", "content": steps[1]},
+        {"role": "user", "content": "ลองแล้ว ยังไม่หาย"},
+        {"role": "assistant", "content": steps[2]},
+    ]
+    store = Store([{"name": "Model One", "description": "\n".join(steps)}])
+    answerer = GeminiAnswerer(store)
+
+    def generate(prompt, stage="intent", source=None):
+        if source == "chat.intent":
+            return json.dumps({"intent": "troubleshooting", "product_names": ["Model One"],
+                               "needs": ["เปิดไม่ติด"], "unresolved": True}), "ok"
+        if source == "chat.troubleshooting_progress":
+            return json.dumps({"all_applicable_methods_failed": True, "attempts": [
+                {"source_quote": step, "advice_turn": advice, "failure_turn": advice + 1}
+                for step, advice in zip(steps, [1, 3, 5])
+            ]}, ensure_ascii=False), "ok"
+        raise AssertionError(f"unexpected provider stage {source}")
+
+    with patch.object(answerer, "_call", side_effect=generate):
+        reply = main._finalize_handoff_reply(ProductChatEngine(store=store, answerer=answerer).answer(
+            "ลองแล้วครับ ยังไม่หาย", history=history))
+    assert reply["handoff_required"] is True
+    assert reply["handoff_reason"] == "unresolved_issue"
+    assert reply["case_category"] == "warranty_troubleshooting"
+    assert reply["troubleshooting_attempts"] == steps
+
+
+def test_troubleshooting_with_a_remaining_method_continues_without_handoff():
+    import json
+    from backend.app.engine_v2 import GeminiAnswerer
+
+    store = Store([{"name": "Model One", "description": "ชาร์จด้วยสายเดิม\nเปลี่ยนอะแดปเตอร์"}])
+    answerer = GeminiAnswerer(store)
+    with patch.object(answerer, "extract_intent", return_value=({
+        "intent": "troubleshooting", "topic": "เปิดไม่ติด", "needs": ["เปิดไม่ติด"],
+        "product_names": ["Model One"], "unresolved": True,
+    }, "ok")), patch.object(answerer, "_call", return_value=(
+        json.dumps({"all_applicable_methods_failed": False, "attempts": []}), "ok",
+    )) as check, patch.object(answerer, "answer", return_value=("ลองเปลี่ยนอะแดปเตอร์ครับ", "ok")):
+        reply = main._finalize_handoff_reply(ProductChatEngine(store=store, answerer=answerer).answer(
+            "ลองแล้วครับ ยังไม่หาย", history=[{"role": "user", "content": "Model One เปิดไม่ติด"},
+            {"role": "assistant", "content": "ชาร์จด้วยสายเดิม"}]))
+    assert reply["handoff_required"] is False
+    assert reply["answer"] == "ลองเปลี่ยนอะแดปเตอร์ครับ"
+    assert check.call_args.kwargs["source"] == "chat.troubleshooting_progress"
