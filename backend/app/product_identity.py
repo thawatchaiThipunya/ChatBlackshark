@@ -30,6 +30,14 @@ def _aliases(product: dict[str, Any]) -> list[tuple[str, ...]]:
     return list(dict.fromkeys(words for value in candidates if (words := _model_words(value))))
 
 
+def _listing_aliases(product: dict[str, Any]) -> list[tuple[str, ...]]:
+    aliases = _aliases(product)
+    name_words = _model_words(str(product.get("name") or ""))
+    if name_words and re.fullmatch(r"(?=[a-z0-9]*[a-z])(?=[a-z0-9]*\d)[a-z0-9]{4,}", name_words[-1]):
+        aliases.append((name_words[-1],))
+    return aliases
+
+
 def _contains_catalog_alias(listing_words: tuple[str, ...], products: list[dict[str, Any]]) -> bool:
     return any(
         len(alias) >= 1 and any(
@@ -48,6 +56,19 @@ def _is_composite_listing(listing_name: str, products: list[dict[str, Any]]) -> 
     specifications (for example, water-resistance ratings), so the operator by
     itself is not proof that the listing contains multiple products.
     """
+    slash_title = _SKU_CAPACITY.sub(" ", listing_name)
+    if "/" in slash_title:
+        product_aliases = [(str(product.get("name") or ""), _listing_aliases(product))
+                           for product in products if product.get("name")]
+        for match in re.finditer(r"/", slash_title):
+            left = _model_words(slash_title[:match.start()])
+            right = _model_words(slash_title[match.end():])
+            left_models = {name for name, aliases in product_aliases
+                           if any(left[-len(alias):] == alias for alias in aliases)}
+            right_models = {name for name, aliases in product_aliases
+                            if any(right[:len(alias)] == alias for alias in aliases)}
+            if left_models - right_models and right_models - left_models:
+                return True
     for match in re.finditer(r"[+&×]", listing_name):
         left, right = listing_name[:match.start()], listing_name[match.end():]
         left_has_product = _contains_catalog_alias(_model_words(left), products)
@@ -164,11 +185,7 @@ def match_catalog_products(listing_name: str, products: list[dict[str, Any]],
     title_matches: list[tuple[int, int, str]] = []
     for product in products:
         name = str(product.get("name") or "")
-        aliases = _aliases(product)
-        name_words = _model_words(name)
-        if name_words and len(name_words[-1]) >= 4 and re.search(r"[a-z]", name_words[-1]) and re.search(r"\d", name_words[-1]):
-            aliases = [*aliases, (name_words[-1],)]
-        for alias in aliases:
+        for alias in _listing_aliases(product):
             for index in range(len(listing_words) - len(alias) + 1):
                 if listing_words[index:index + len(alias)] == alias:
                     title_matches.append((index, index + len(alias), name))

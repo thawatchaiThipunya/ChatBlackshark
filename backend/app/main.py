@@ -977,7 +977,12 @@ def legacy_engine_test_answer(request: LegacyEngineTestAnswerRequest,
     _authorize_engine_request(authorization)
 
     scope, knowledge = _shop_context(request.platform, request.shop_id)
-    question = request.question.strip() or ("ช่วยดูสินค้าจากการ์ดนี้" if request.item_ids else
+    item_ids = {str(item_id).strip() for item_id in request.item_ids}
+    customer_question = re.sub(r"\[สินค้า:\s*([0-9]+)\s*\]",
+                               lambda match: "" if match[1] in item_ids else match[0],
+                               request.question).strip()
+    card_only = not customer_question and bool(request.item_ids or request.item_names) and not request.images
+    question = customer_question or ("ช่วยดูสินค้าจากการ์ดนี้" if card_only else
         "ช่วยดูภาพหรือวิดีโอที่ส่งมา" if request.images else "")
     if not question:
         raise HTTPException(status_code=422, detail="question_required")
@@ -1023,6 +1028,7 @@ def legacy_engine_test_answer(request: LegacyEngineTestAnswerRequest,
             question, history=history, product_name=kb_card_rows[0]["product_name"] if len(kb_card_rows) == 1 else None,
             card_context=kb_card_rows, vision_evidence=vision_descriptions,
             commerce_lookup=commerce_lookup, store_label=str(scope.get("shop_name") or "ร้านนี้"),
+            **({"intent_hint": "card_followup"} if card_only else {}),
             **({"partial_card": True} if unmatched_ids else {}),
         )
     except Exception as exc:

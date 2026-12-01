@@ -17,6 +17,14 @@ class ProductIdentityTests(unittest.TestCase):
         self.assertEqual(set(match_catalog_products("CUKTECH AD1404T + CTC620P", products)),
                          {"CUKTECH AD1404T", "CUKTECH CTC620P"})
 
+    def test_slash_separates_two_documented_model_codes_but_not_specifications(self):
+        products = [{"name": "CUKTECH AD1404U"}, {"name": "CUKTECH AD1404T"}]
+        listing = "CUKTECH GaN3 AD1404U / AD1404T 140W จ่ายไฟ 3x USB-C / 1x USB-A"
+        self.assertEqual(match_catalog_products(listing, products),
+                         ["CUKTECH AD1404U", "CUKTECH AD1404T"])
+        self.assertEqual(match_catalog_products("CUKTECH AD1404T 2x USB-C / USB-A", products),
+                         [])
+
     def test_long_marketplace_title_matches_unique_kb_model_alias(self):
         products = [{
             "name": "Black Shark PureLoop",

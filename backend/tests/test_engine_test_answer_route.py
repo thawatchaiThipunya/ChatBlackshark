@@ -21,6 +21,29 @@ class EngineTestAnswerRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 401)
         self.assertEqual(response.json()["detail"], "legacy_engine_unauthorized")
 
+    def test_testchat_card_marker_prompts_for_model_when_listing_has_two_variants(self):
+        item_id = "24275104356"
+        token = "t" * 40
+        scope = {"platform": "shopee", "shop_id": "987863120", "shop_name": "CUKTECH Thailand"}
+        products = [{"name": "CUKTECH AD1404U"}, {"name": "CUKTECH AD1404T"}]
+        with patch.dict(os.environ, {"LEGACY_ENGINE_TOKEN": token}), \
+             patch.object(main, "_shop_context", return_value=(scope, {"products": products, "faqs": []})), \
+             patch.object(main.legacy_data, "resolve_legacy_shop_name", return_value="CukTechThailand"), \
+             patch.object(main.legacy_data, "shop_alias_is_unique", return_value=True), \
+             patch.object(main.legacy_data, "product_identities_by_ids", return_value={item_id: {
+                 "name": "CUKTECH GaN3 AD1404U / AD1404T 140W 3x USB-C / 1x USB-A"}}) as lookup:
+            reply = self.client.post("/api/engine/test-answer", json={
+                "question": f"[สินค้า: {item_id}]", "item_ids": [item_id],
+                "platform": scope["platform"], "shop_id": scope["shop_id"],
+            }, headers={"Authorization": f"Bearer {token}"})
+        self.assertEqual(reply.status_code, 200, reply.text)
+        data = reply.json()
+        self.assertFalse(data["handoff_required"])
+        self.assertEqual(data["reason"], "product_card_followup")
+        for value in ("CUKTECH AD1404U", "CUKTECH AD1404T", "รุ่นไหน"):
+            self.assertIn(value, data["answer"])
+        lookup.assert_called_once_with([item_id], "CukTechThailand")
+
     def test_test_answer_uses_shop_scope_card_and_vision_evidence(self):
         token = "t" * 40
         scope = {"platform": "shopee", "shop_id": "111", "shop_name": "Black Shark Thailand"}
