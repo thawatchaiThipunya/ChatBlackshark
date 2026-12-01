@@ -1309,7 +1309,8 @@ class ProductChatEngine:
         if plan.get("faq_question") or plan.get("faq_question") is None:
             faq_intents.add("product_info")
         relevant_faqs = ([faq for faq in data.get("faqs", [])
-                          if any(name in names for name in _faq_products(faq, catalog))]
+                          if (any(name in names for name in _faq_products(faq, catalog))
+                              or (intent == "store_support" and not str(faq.get("model_name") or "").strip()))]
                          if intent in faq_intents else [])
         faq_variant_labels: list[str] = []
         faq_variant_sources: list[tuple[str, dict[str, Any]]] = []
@@ -1726,26 +1727,28 @@ class ProductChatEngine:
             return finish(self._reply(question, intent, needs, selected, history, session_id,
                                       evidence_override=evidence, source_override=sources))
         if intent == "store_support":
+            selected = [catalog[name] for name in names]
+            selected_faqs = []
             if unique_faqs:
                 faq_indexes, faq_reason = self.answerer.select_faqs(question, unique_faqs, history, needs)
                 if faq_indexes is None and faq_reason in {
                         "llm_rate_limited", "llm_unavailable", "llm_config_unavailable", "key_store_unavailable"}:
                     return finish(provider_failure(faq_reason, intent, session_id))
                 selected_faqs = [unique_faqs[index] for index in (faq_indexes or [])]
-                if selected_faqs:
-                    selected = [catalog[name] for name in names]
-                    evidence_parts = [
-                        "\n\n".join(f"KB_PRODUCT: {item['name']}\n{item.get('description') or ''}"
-                                    for item in selected),
-                        "FAQ_EVIDENCE:\n" + "\n\n".join(
-                            f"FAQ_MODEL: {faq.get('model_name') or ''}\nFAQ_QUESTION: {faq.get('question') or ''}\n"
-                            f"FAQ_ANSWER: {faq.get('answer') or ''}" for faq in selected_faqs),
-                    ]
-                    sources = [source for item in selected for source in _product_sources(item)]
-                    sources.extend(faq.get("source") or {} for faq in selected_faqs)
-                    reply = self._reply(question, intent, needs, selected, history, session_id,
-                                        evidence_override="\n\n".join(part for part in evidence_parts if part),
-                                        source_override=sources, product_label=" / ".join(names) or None)
+            evidence_parts = ["\n\n".join(f"KB_PRODUCT: {item['name']}\n{item['description']}"
+                                           for item in selected if item.get("description"))]
+            if selected_faqs:
+                evidence_parts.append("FAQ_EVIDENCE:\n" + "\n\n".join(
+                    f"FAQ_MODEL: {faq.get('model_name') or ''}\nFAQ_QUESTION: {faq.get('question') or ''}\n"
+                    f"FAQ_ANSWER: {faq.get('answer') or ''}" for faq in selected_faqs))
+            evidence = "\n\n".join(part for part in evidence_parts if part)
+            if evidence:
+                sources = [source for item in selected for source in _product_sources(item)]
+                sources.extend(faq.get("source") or {} for faq in selected_faqs)
+                reply = self._reply(question, intent, needs, selected, history, session_id,
+                                    evidence_override=evidence, source_override=sources,
+                                    product_label=" / ".join(names) or None)
+                if reply.get("reason") != "insufficient_shop_evidence":
                     return finish(reply)
             return finish(create_escalation("sensitive_topic", intent))
         if intent == "product_search":

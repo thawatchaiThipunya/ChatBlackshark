@@ -1179,9 +1179,7 @@ class IntentFlowTests(unittest.TestCase):
                                    "product_names": ["Black Shark GS3"], "unresolved": False})
             if "Select every FAQ" in prompt:
                 return '{"indices":[]}'
-            if "ANSWER REVIEW" in prompt:
-                return '{"answer":"ข้อมูลการคืนเงินส่วนนี้ต้องให้เจ้าหน้าที่ตรวจสอบครับ"}'
-            return "ข้อมูลการคืนเงินส่วนนี้ต้องให้เจ้าหน้าที่ตรวจสอบครับ"
+            return '{"answer":"ข้อมูลการคืนเงินส่วนนี้ต้องให้เจ้าหน้าที่ตรวจสอบครับ","handoff_reason":"insufficient_shop_evidence"}'
         store = FakeStore([{"name": "Black Shark GS3", "description": "สมาร์ทวอทช์", "source": {}}], [])
         store.escalate = lambda **kwargs: {"id": 23}
         engine = ProductChatEngine(store=store, answerer=GeminiAnswerer(store, generate))
