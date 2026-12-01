@@ -66,6 +66,24 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(answer, "สวัสดีครับ")
         self.assertEqual([call.args[1] for call in complete.call_args_list], ["vendor/answer", "vendor/answer"])
 
+    @patch("backend.app.engine_v2.openrouter_complete")
+    def test_answer_and_review_request_blank_lines_and_preserve_them_in_final_text(self, complete):
+        answer = "รองรับการชาร์จผ่าน USB-C ครับ\n\nในกล่องมีสายชาร์จมาให้ด้วยครับ"
+        complete.return_value = json.dumps({"answer": answer}, ensure_ascii=False)
+
+        result, reason = GeminiAnswerer(FakeStore()).answer(
+            "ชาร์จผ่านอะไร มีสายมาให้ไหม", "รองรับ USB-C และมีสายชาร์จในกล่อง"
+        )
+
+        self.assertEqual((result, reason), (answer, "llm_grounded"))
+        self.assertEqual(complete.call_count, 2)
+        for call in complete.call_args_list:
+            prompt = call.args[2]
+            self.assertIn("one blank line between paragraphs", prompt)
+            self.assertIn("single paragraph", prompt)
+            self.assertIn("brand, model, or product category", prompt)
+            self.assertIn("one blank line between catalog bullets", prompt)
+
     def test_gemini_uses_configured_model(self):
         store = FakeStore("gemini")
         with patch.object(GeminiAnswerer, "_generate", return_value="{}") as generate:

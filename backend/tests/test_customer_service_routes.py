@@ -1,5 +1,7 @@
 from unittest.mock import Mock, patch
 
+import pytest
+
 from backend.app import legacy_data, main
 from backend.app.engine_v2 import ProductChatEngine
 from backend.tests.test_engine_policy_flow import Answerer, Store
@@ -179,6 +181,24 @@ def test_brand_inventory_and_missing_brand_alternatives_are_category_scoped():
     assert reply["reason"] == "brand_not_in_shop_catalog"
     assert "Model One" in answerer.evidence
     assert "Model Two" not in answerer.evidence
+
+
+@pytest.mark.parametrize(("kind", "question", "items"), [
+    ("brands", "ร้านมีแบรนด์อะไรบ้าง", ["Watch Brand", "Audio Brand"]),
+    ("models", "ร้านมีรุ่นอะไรบ้าง", ["Model One", "Model Two"]),
+    ("categories", "ร้านมีหมวดสินค้าอะไรบ้าง", ["watch", "audio"]),
+])
+def test_catalog_lists_leave_a_blank_line_between_bullets(kind, question, items):
+    products = [{"name": "Model One", "brand": "Watch Brand", "category": "watch"},
+                {"name": "Model Two", "brand": "Audio Brand", "category": "audio"}]
+    engine = ProductChatEngine(store=Store(products),
+                               answerer=PlannedAnswerer("product_search", catalog_list=kind))
+
+    reply = engine.answer(question)
+
+    heading, *bullets = reply["answer"].split("\n\n")
+    assert heading
+    assert bullets == [f"- {item}" for item in items]
 
 
 def test_bundle_keeps_product_id_and_title_together_when_a_child_has_no_title():
