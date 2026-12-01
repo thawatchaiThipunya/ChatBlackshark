@@ -23,9 +23,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .engine_v2 import ProductChatEngine, describe_handoff_reason, get_catalog
 from .store import SupabaseStore
-from .chat_inputs import normalize_chat_input
-from .shopee_products import lookup_shopee_item
-from .product_identity import match_catalog_product
+from .chat_inputs import card_references, normalize_chat_input
+from .product_identity import match_catalog_product, match_catalog_products
 from .admin_auth import ADMIN_SESSION_COOKIE, require_admin as require_admin_session
 from .vision import describe_batch_with_key_rotation, describe_media_batch, describe_openrouter_batch
 from .ai_usage import set_usage_reference, reset_usage_reference
@@ -175,6 +174,7 @@ class LegacyEngineTestAnswerRequest(BaseModel):
     history: list[dict[str, Any]] = Field(default_factory=list, max_length=24)
     images: list[str] = Field(default_factory=list, max_length=10)
     item_ids: list[str] = Field(default_factory=list, max_length=10)
+    item_names: list[str] = Field(default_factory=list, max_length=10)
     order_sn: str | None = Field(default=None, max_length=100)
     persona: EnginePersonaPayload | None = None
 
@@ -643,8 +643,43 @@ def _describe_legacy_media(media_urls: list[dict[str, str]], question: str) -> l
 
 
 def _extract_order_number(text: str) -> str:
-    match = re.search(r"(?<![A-Z0-9])[A-Z0-9-]{8,24}(?![A-Z0-9])", text.upper())
+    upper = text.upper()
+    labeled = re.search(r"(?:เลข(?:ที่)?(?:ออเดอร์|คำสั่งซื้อ)?|ORDER(?:\s*(?:NO\.?|NUMBER))?)\s*[:#-]?\s*([A-Z0-9-]{8,24})(?![A-Z0-9-])", upper)
+    if labeled and any(char.isdigit() for char in labeled.group(1)):
+        return labeled.group(1)
+    match = re.search(r"(?<![A-Z0-9-])(?:\d{6}[A-Z0-9]{8}|ORDER-\d+)(?![A-Z0-9-])", upper)
     return match.group(0) if match else ""
+
+
+def _resolve_shop_cards(scope, legacy_shop_name, item_ids, item_names, products):
+    """Mongo supplies scoped listing names. Only this shop's KB supplies product facts."""
+    identities = {}
+    lookup_ids = list(dict.fromkeys(item_id for item_id in item_ids if item_id))
+    if lookup_ids and scope["platform"] == "shopee":
+        try:
+            alias = legacy_shop_name or legacy_data.resolve_legacy_shop_name(scope["platform"], scope["shop_id"])
+            if alias and legacy_data.shop_alias_is_unique(scope["platform"], scope["shop_id"], alias):
+                identities = legacy_data.product_identities_by_ids(lookup_ids, alias)
+        except Exception as exc:
+            logger.warning("card_identity_lookup_failed type=%s", type(exc).__name__)
+
+    rows, unresolved = [], []
+    for index in range(max(len(item_ids), len(item_names))):
+        item_id = str(item_ids[index]) if index < len(item_ids) else ""
+        payload_name = str(item_names[index] or "") if index < len(item_names) else ""
+        mongo_name = str(identities.get(item_id, {}).get("name") or "")
+        title = mongo_name if item_id else payload_name
+        names = match_catalog_products(title, products)
+        if not names and item_id:
+            id_matches = [product for product in products if any(
+                str(value).strip() == item_id for value in
+                (product.get("item_ids") if isinstance(product.get("item_ids"), (list, tuple, set))
+                 else [product.get("item_ids")]))]
+            names = match_catalog_products(mongo_name or payload_name, id_matches, item_id=item_id)
+        if not names:
+            unresolved.append(item_id or payload_name)
+        rows.extend({"item_id": item_id, "name": name, "product_name": name} for name in names)
+    return rows, unresolved
 
 
 def _answer_legacy_message(request: TicketAnswerRequest) -> dict[str, Any]:
@@ -663,27 +698,22 @@ def _answer_legacy_message(request: TicketAnswerRequest) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="conversation_not_found_for_shop")
     legacy_shop_name = str(conversation.get("legacy_shop_name") or "")
     event = message["event"]
+    references = card_references(event)
+    current_card_ids = [item_id for item_id, _ in references if item_id]
+    is_product_card_event = bool(references)
     plain_ids = event.metadata.get("plain_item_ids") is True
     question = ("ช่วยแนะนำสินค้าจากรหัสที่ส่งมา" if plain_ids else event.text or
-                ("ช่วยดูสินค้าจากการ์ดนี้" if event.item_ids else
-                 "ช่วยดูภาพหรือวิดีโอที่ส่งมา" if message.get("media") else
-                 f"ช่วยเช็กสถานะคำสั่งซื้อ {event.order_sn}" if event.message_type == "order" and event.order_sn else ""))
+                ("ช่วยดูสินค้าจากการ์ดนี้" if is_product_card_event else
+                 "[ลูกค้าส่งภาพหรือวิดีโอโดยไม่ได้ระบุคำถาม]" if message.get("media") else ""))
     if event.message_type == "faq_liveagent":
         return _finalize_handoff_reply({"status": "handoff_required", "bot_status": "handoff_mock", "intent": "store_support",
                 "reason": "customer_requested_agent", "answer": "ลูกค้าขอคุยกับเจ้าหน้าที่ครับ",
                 "handoff_required": True, "handoff_reason": "customer_requested_agent",
                 "conversation_id": request.conversation_id, "message_id": request.message_id,
                 "history_pair_count": 0, "image_description": "", "product_cards": [], "sources": []})
-    if event.message_type == "order" and not event.order_sn and not event.text:
-        return {"status": "need_model", "bot_status": "need_model", "intent": "order_status",
-                "reason": "order_reference_missing", "answer": "ผมยังอ่านเลขจากการ์ดคำสั่งซื้อนี้ไม่ได้ครับ รบกวนส่งเลขคำสั่งซื้อมาอีกครั้งได้ไหมครับ",
-                "handoff_required": False, "conversation_id": request.conversation_id,
-                "message_id": request.message_id, "history_pair_count": 0,
-                "image_description": "", "product_cards": [], "sources": []}
-    if event.message_type in {"sticker", "notification", "rating_card"} and not question:
-        received_reason = {"sticker": "sticker_received", "notification": "notification_received",
-                           "rating_card": "rating_card_received"}[event.message_type]
-        return {"status": "answered", "bot_status": "answered", "intent": "platform_event", "reason": received_reason,
+    if event.message_type in {"notification", "rating_card"} and not question:
+        return {"status": "answered", "bot_status": "answered", "intent": "platform_event",
+                "reason": f"{event.message_type}_received",
                 "answer": "ได้รับข้อมูลแล้วครับ มีอะไรให้ช่วยดูต่อได้เลยครับ",
                 "handoff_required": False, "conversation_id": request.conversation_id,
                 "message_id": request.message_id, "history_pair_count": 0,
@@ -696,35 +726,27 @@ def _answer_legacy_message(request: TicketAnswerRequest) -> dict[str, Any]:
                 "history_pair_count": 0, "image_description": "", "product_cards": [], "sources": []})
 
     try:
-        try:
-            alias_is_unique = (legacy_data.shop_alias_is_unique(scope["platform"], request.shop_id,
-                                                                 legacy_shop_name)
-                               if scope["platform"] == "shopee" else False)
-        except Exception as exc:
-            logger.warning("ticket_shop_alias_check_failed type=%s", type(exc).__name__)
-            alias_is_unique = False
-        legacy_commerce_is_scoped = scope["platform"] == "shopee" and alias_is_unique
         history = legacy_data.history_for_conversation(request.conversation_id, request.shop_id,
             scope["platform"], legacy_shop_name, before=message.get("created_timestamp"), max_pairs=5)
         catalog_products = knowledge["products"]
         for turn in history:
             if turn.get("role") != "user":
                 continue
-            raw_cards = turn.get("card_context") if isinstance(turn.get("card_context"), list) else []
+            raw_cards = [card for card in (turn.get("card_context") or []) if isinstance(card, dict)]
             if raw_cards:
-                mapped_names = [match_catalog_product(
-                    str(card.get("name") or ""), catalog_products, item_id=card.get("item_id"))
-                    for card in raw_cards if isinstance(card, dict)]
+                raw_ids = [card.get("item_id") or "" for card in raw_cards]
+                raw_names = [card.get("name") or "" for card in raw_cards]
+                for item_id in turn.get("card_item_ids") or []:
+                    if item_id not in raw_ids:
+                        raw_ids.append(item_id)
+                        raw_names.append("")
             else:
+                raw_ids = turn.get("card_item_ids") or []
                 raw_names = turn.get("card_product_names") or turn.get("product_names") or []
-                raw_ids = turn.get("card_item_ids") if isinstance(turn.get("card_item_ids"), list) else []
-                mapped_names = [match_catalog_product(
-                    raw_name, catalog_products, item_id=raw_ids[index] if index < len(raw_ids) else None)
-                    for index, raw_name in enumerate(raw_names) if isinstance(raw_name, str)]
-                if not raw_names:
-                    mapped_names.extend(match_catalog_product("", catalog_products, item_id=item_id)
-                                        for item_id in raw_ids)
-            kb_names = list(dict.fromkeys(name for name in mapped_names if name))
+            rows, unresolved = _resolve_shop_cards(scope, legacy_shop_name, raw_ids, raw_names, catalog_products)
+            kb_names = list(dict.fromkeys(row["product_name"] for row in rows))
+            if unresolved:
+                turn["unresolved_card"] = True
             turn["product_name"] = kb_names[0] if len(kb_names) == 1 else None
             turn["product_names"] = kb_names
             turn["card_product_names"] = kb_names
@@ -735,45 +757,31 @@ def _answer_legacy_message(request: TicketAnswerRequest) -> dict[str, Any]:
         for turn in prior_users[-2:]:
             names = turn.get("card_product_names") or turn.get("product_names") or []
             turn["product_scope"] = {"question": turn.get("content", ""), "product_names": names[:10]}
-        card_lookup_unavailable = False
-        try:
-            card_map = (legacy_data.product_identities_by_ids(list(event.item_ids), legacy_shop_name)
-                        if legacy_commerce_is_scoped else {})
-        except Exception as exc:
-            logger.warning("ticket_current_card_lookup_failed type=%s", type(exc).__name__)
-            card_map = {}
-            card_lookup_unavailable = True
-        identity_rows = list(card_map.values())
-        for listing in identity_rows:
-            listing["product_name"] = match_catalog_product(
-                listing["name"], catalog_products, item_id=listing.get("item_id"))
-        missing_item_ids = [item_id for item_id in event.item_ids if item_id not in card_map]
-        unmatched_item_ids = [item_id for item_id in event.item_ids
-                              if item_id in card_map and not card_map[item_id].get("product_name")]
-        listings = [{"item_id": item_id, "name": card_map[item_id]["product_name"],
-                     "product_name": card_map[item_id]["product_name"]}
-                    for item_id in event.item_ids if item_id in card_map and card_map[item_id].get("product_name")]
-        vision_descriptions = _describe_legacy_media(message.get("media") or [], question)
+        listings, unresolved_cards = _resolve_shop_cards(
+            scope, legacy_shop_name, [item_id for item_id, _ in references],
+            [name for _, name in references], catalog_products)
+        resolved_ids = {row["item_id"] for row in listings}
+        missing_item_ids = [item_id for item_id in current_card_ids if item_id not in resolved_ids]
+        vision_question = event.text or (
+            "ตีความว่าสติกเกอร์นี้สื่ออะไร เพื่อใช้ตอบตามบริบท" if event.message_type == "sticker" else question)
+        media = message.get("media") or []
+        vision_descriptions = ([] if event.message_type == "sticker" and history
+                               else _describe_legacy_media(media, vision_question))
     except HTTPException:
         raise
     except Exception as exc:
         logger.warning("ticket_context_read_failed type=%s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="legacy_context_unavailable")
 
-    if event.item_ids and (missing_item_ids or unmatched_item_ids or card_lookup_unavailable):
-        reason = ("card_lookup_unavailable" if card_lookup_unavailable or not legacy_commerce_is_scoped
-                  else "item_id_not_found" if missing_item_ids else "card_not_in_shop_kb")
+    if unresolved_cards and not listings:
+        reason = "item_id_not_found" if missing_item_ids else "card_not_in_shop_kb"
         return _finalize_handoff_reply({"status": "handoff_required", "bot_status": "handoff_mock",
                 "intent": "product_info", "reason": reason,
-                "answer": ("ตอนนี้ค้นข้อมูลการ์ดสินค้าจากระบบร้านไม่ได้ครับ ขอให้เจ้าหน้าที่ช่วยตรวจสอบก่อน"
-                           if reason == "card_lookup_unavailable" else
-                           "ผมยังยืนยันข้อมูลสินค้าจากรายการที่ส่งมาใน KB ของร้านนี้ไม่ได้ครับ ขอให้เจ้าหน้าที่ช่วยตรวจสอบก่อน"),
+                "answer": "ผมยังยืนยันสินค้าจากรายการของร้านนี้ไม่ได้ครับ ขอให้เจ้าหน้าที่ช่วยตรวจสอบก่อน",
                 "handoff_required": True, "handoff_reason": reason,
                 "conversation_id": request.conversation_id, "message_id": request.message_id,
-                "history_pair_count": min(5, (len(history) + 1) // 2), "image_description": "\n".join(
-                    value for value in vision_descriptions if value), "image_descriptions": vision_descriptions,
-                "unresolved_item_ids": list(dict.fromkeys(missing_item_ids + unmatched_item_ids)),
-                "product_cards": [], "sources": []})
+                "history_pair_count": min(5, (len(history) + 1) // 2), "image_description": "",
+                "unresolved_item_ids": missing_item_ids, "product_cards": [], "sources": []})
 
     scoped_store = _ShopKnowledgeStore(
         store, knowledge, scope,
@@ -784,64 +792,55 @@ def _answer_legacy_message(request: TicketAnswerRequest) -> dict[str, Any]:
 
     def commerce_lookup(intent: str, product_names: list[str], card_context: list[dict[str, Any]],
                         product_mentions: list[str] | None = None) -> dict[str, Any]:
-        if intent == "stock_availability":
-            return {"unavailable": True}
-        if intent not in {"order_status", "troubleshooting"}:
-            return {}
-        if not legacy_commerce_is_scoped or not customer_id:
-            return {"unavailable": True}
-        try:
-            if intent == "troubleshooting":
-                # Orders provide identity/context only. Product troubleshooting facts still come from this shop's KB/FAQ.
-                if product_names or card_context:
-                    return {}
-                return {"orders": legacy_data.list_customer_orders(customer_id, legacy_shop_name, 20)}
-
+        if intent in {"order_status", "shipping_policy", "order_card", "warranty_claim", "external_purchase"}:
             order_sn = event.order_sn or _extract_order_number(question)
             if not order_sn:
                 for turn in reversed(history):
-                    if turn.get("role") != "user":
-                        continue
-                    order_sn = _extract_order_number(str(turn.get("content") or ""))
-                    if order_sn:
-                        break
+                    if turn.get("role") == "user":
+                        order_sn = str(turn.get("order_sn") or "")
+                        if not order_sn and "การ์ดคำสั่งซื้อ" in str(turn.get("content") or ""):
+                            order_sn = _extract_order_number(str(turn.get("content") or ""))
+                        if order_sn:
+                            break
+            if intent in {"order_card", "warranty_claim", "external_purchase"} and not order_sn:
+                return {"order_reference": ""}
+            if intent == "shipping_policy" and not order_sn:
+                return {}
+            if not customer_id or not legacy_shop_name or scope["platform"] != "shopee":
+                return {"unavailable": True, "order_reference": order_sn}
+            if not legacy_data.shop_alias_is_unique(scope["platform"], scope["shop_id"], legacy_shop_name):
+                return {"unavailable": True, "order_reference": order_sn}
             if order_sn:
                 order = legacy_data.find_customer_order(customer_id, legacy_shop_name, order_sn)
-                return {"orders": [order] if order else []}
-
-            orders = legacy_data.list_customer_orders(customer_id, legacy_shop_name, 20)
-            if not orders:
-                return {"orders": []}
-            requested = set(product_names)
-            requested.update(name for mention in (product_mentions or [])
-                             if isinstance(mention, str)
-                             if (name := match_catalog_product(mention, catalog_products)))
-            if requested:
-                matched_orders = []
-                for order in orders:
-                    item_names = {
-                        name for item in order.get("items", []) if isinstance(item, dict)
-                        for raw_name in (item.get("model_name"), item.get("name"))
-                        if isinstance(raw_name, str)
-                        if (name := match_catalog_product(raw_name, catalog_products))
-                    }
-                    if requested & item_names:
-                        matched_orders.append(order)
-                orders = matched_orders
-            if len(orders) == 1:
-                return {"orders": orders}
-            return {"orders": [], "needs_clarification": len(orders) > 1}
-        except Exception as exc:
-            logger.warning("legacy customer order lookup failed type=%s", type(exc).__name__)
+                return {"orders": [order] if order else [], "order_reference": order_sn}
+            if intent == "order_status":
+                orders = legacy_data.list_customer_orders(customer_id, legacy_shop_name, limit=10)
+                return {"orders": orders, "needs_clarification": len(orders) > 1}
+            return {}
+        if intent in {"stock_availability", "troubleshooting"}:
             return {"unavailable": True}
+        return {}
 
     if not question:
-        question = "ช่วยอ่านข้อความที่ส่งมาและตอบในขอบเขตข้อมูลร้านนี้"
+        question = ("สติกเกอร์จากลูกค้า" if event.message_type == "sticker"
+                    else "ช่วยอ่านข้อความที่ส่งมาและตอบในขอบเขตข้อมูลร้านนี้")
+    if event.message_type == "sticker":
+        question = event.text or "สติกเกอร์จากลูกค้า"
+    event_options = {}
+    if unresolved_cards:
+        event_options["partial_card"] = True
+    if event.message_type == "order" and not event.text:
+        event_options["order_reference"] = event.order_sn
     try:
         reply = shop_engine.answer(question, history=history,
             product_name=listings[0].get("product_name") if len(listings) == 1 else None,
             card_context=listings, vision_evidence=vision_descriptions,
-            commerce_lookup=commerce_lookup, store_label=scope["shop_name"])
+            commerce_lookup=commerce_lookup, store_label=scope["shop_name"],
+            intent_hint=("card_followup" if is_product_card_event and not event.text
+                         else "order_card" if event.message_type == "order" and not event.text
+                         else "sticker" if event.message_type == "sticker"
+                         else "media_received" if event.message_type in {"image", "image_with_text", "video"} and not event.text
+                         else None), **event_options)
     except Exception as exc:
         logger.warning("ticket_answer_failed type=%s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="answer_engine_unavailable")
@@ -856,7 +855,7 @@ def _answer_legacy_message(request: TicketAnswerRequest) -> dict[str, Any]:
                   "history_pair_count": min(5, (len(history) + 1) // 2),
                   "image_description": "\n".join(value for value in vision_descriptions if value),
                   "image_descriptions": vision_descriptions,
-                  "unresolved_item_ids": [item_id for item_id in event.item_ids if item_id not in card_map]})
+                  "unresolved_item_ids": missing_item_ids})
     return _finalize_handoff_reply(reply)
 
 
@@ -915,18 +914,7 @@ def ticket_conversation_details(conversation_id: str, platform: str = Query(...,
     scope, _ = _shop_context(platform, shop_id)
     try:
         conversation = _ticket_conversation(conversation_id, shop_id, scope["platform"], [scope])
-        shop_scopes = store.shop_scopes()
-        name_is_unique = sum(1 for candidate in shop_scopes if candidate["platform"] == scope["platform"]
-                             and candidate["shop_name"].casefold() == scope["shop_name"].casefold()) == 1
-        legacy_name = str(conversation.get("legacy_shop_name") or "")
-        orders_unavailable = False
-        try:
-            legacy_alias_is_unique = legacy_data.shop_alias_is_unique(scope["platform"], shop_id, legacy_name)
-            orders = (legacy_data.list_customer_orders(str(conversation.get("customer_id") or ""), legacy_name, 10)
-                      if scope["platform"] == "shopee" and name_is_unique and legacy_alias_is_unique else [])
-        except Exception as exc:
-            logger.warning("ticket_customer_orders_failed type=%s", type(exc).__name__)
-            orders, orders_unavailable = [], True
+        orders, orders_unavailable = [], True
         return {"conversation": conversation, "shop": {key: scope[key] for key in
                 ("platform", "platform_name", "shop_id", "shop_name")},
                 "orders": orders, "orders_unavailable": orders_unavailable}
@@ -1010,53 +998,18 @@ def legacy_engine_test_answer(request: LegacyEngineTestAnswerRequest,
         [{"url": url, "type": "image"} for url in request.images if url], question
     ) if request.images else []
     catalog = knowledge.get("products", [])
-    alias = ""
-    commerce_is_scoped = False
-    if request.item_ids:
-        try:
-            alias = legacy_data.resolve_legacy_shop_name(scope["platform"], request.shop_id) or ""
-            commerce_is_scoped = (scope["platform"] == "shopee" and bool(alias) and
-                legacy_data.shop_alias_is_unique(scope["platform"], request.shop_id, alias))
-        except Exception as exc:
-            logger.warning("engine_test_shop_alias_check_failed type=%s", type(exc).__name__)
-
-    card_rows: list[dict[str, Any]] = []
-    if request.item_ids and commerce_is_scoped:
-        try:
-            card_map = legacy_data.product_identities_by_ids(request.item_ids, alias)
-            card_rows = [card_map[item_id] for item_id in request.item_ids if item_id in card_map]
-        except Exception as exc:
-            logger.warning("engine_test_card_lookup_failed type=%s", type(exc).__name__)
-    if request.item_ids and not commerce_is_scoped:
-        return _finalize_handoff_reply({"status": "handoff_required", "bot_status": "temporarily_unavailable",
-            "intent": "product_info", "reason": "card_lookup_unavailable",
-            "answer": "ตอนนี้ค้นข้อมูลการ์ดสินค้าจากระบบร้านไม่ได้ครับ ขอให้เจ้าหน้าที่ช่วยตรวจสอบก่อน",
-            "handoff_required": True, "handoff_reason": "card_lookup_unavailable",
-            "product_cards": [], "products": [], "sources": []})
-    if request.item_ids and not card_rows:
-        return _finalize_handoff_reply({"status": "handoff_required", "bot_status": "handoff_mock", "intent": "product_info",
-            "reason": "item_id_not_found",
-            "answer": "ผมหาสินค้าจาก item_id ที่ส่งมาในรายการร้านไม่พบครับ ขอให้เจ้าหน้าที่ช่วยตรวจสอบก่อน",
-            "handoff_required": True, "handoff_reason": "item_id_not_found",
-            "product_cards": [], "products": [], "sources": [], "unresolved_item_ids": request.item_ids})
-    for card in card_rows:
-        card["product_name"] = match_catalog_product(
-            str(card.get("name") or ""), catalog, item_id=card.get("item_id"))
-    unmatched_ids = [item_id for item_id in request.item_ids
-                     if not next((row.get("product_name") for row in card_rows
-                                  if row.get("item_id") == item_id), None)]
-    if unmatched_ids:
-        return _finalize_handoff_reply({"status": "handoff_required", "bot_status": "handoff_mock", "intent": "product_info",
-            "reason": "card_not_in_shop_kb",
+    kb_card_rows, unmatched_ids = _resolve_shop_cards(
+        scope, "", request.item_ids, request.item_names, catalog)
+    if unmatched_ids and not kb_card_rows:
+        return _finalize_handoff_reply({"status": "handoff_required", "bot_status": "handoff_mock",
+            "intent": "product_info", "reason": "card_not_in_shop_kb",
             "answer": "ผมยังยืนยันข้อมูลสินค้าจากรายการที่ส่งมาใน KB ของร้านนี้ไม่ได้ครับ ขอให้เจ้าหน้าที่ช่วยตรวจสอบก่อน",
             "handoff_required": True, "handoff_reason": "card_not_in_shop_kb",
             "product_cards": [], "products": [], "sources": [], "unresolved_item_ids": unmatched_ids})
-    kb_card_rows = [{"item_id": row["item_id"], "name": row["product_name"],
-                     "product_name": row["product_name"]} for row in card_rows]
 
     def commerce_lookup(intent: str, product_names: list[str], card_context: list[dict[str, Any]],
                         product_mentions: list[str] | None = None) -> dict[str, Any]:
-        if intent in {"order_status", "stock_availability"}:
+        if intent in {"order_status", "stock_availability", "warranty_claim", "external_purchase"}:
             return {"unavailable": True}
         return {}
 
@@ -1070,6 +1023,7 @@ def legacy_engine_test_answer(request: LegacyEngineTestAnswerRequest,
             question, history=history, product_name=kb_card_rows[0]["product_name"] if len(kb_card_rows) == 1 else None,
             card_context=kb_card_rows, vision_evidence=vision_descriptions,
             commerce_lookup=commerce_lookup, store_label=str(scope.get("shop_name") or "ร้านนี้"),
+            **({"partial_card": True} if unmatched_ids else {}),
         )
     except Exception as exc:
         logger.warning("engine_test_answer_failed type=%s", type(exc).__name__)
@@ -1134,8 +1088,10 @@ def admin_logs(limit: int = Query(default=50, ge=1, le=100),
 def chat(request: ChatRequest, chat_guest: str | None = Cookie(default=None)) -> dict:
     event = normalize_chat_input(request.event, request.question)
     plain_item_ids = event.metadata.get("plain_item_ids") is True
+    is_product_card_event = (event.message_type in {"item", "variation_card", "bundle_message"}
+                             and bool(event.item_ids or event.metadata.get("item_names")))
     question = ("ช่วยแนะนำสินค้าจากรหัสที่ส่งมา" if plain_item_ids else
-                event.text or ("ช่วยดูสินค้าจากการ์ดนี้" if event.item_ids else ""))
+                event.text or ("ช่วยดูสินค้าจากการ์ดนี้" if is_product_card_event else ""))
     if not question and not request.attachment_ids and event.message_type not in (
             "faq_liveagent", "sticker", "notification", "order", "rating_card", "unknown"):
         raise HTTPException(status_code=422, detail="question must not be blank")
@@ -1168,21 +1124,13 @@ def chat(request: ChatRequest, chat_guest: str | None = Cookie(default=None)) ->
     scope, scoped_knowledge = _shop_context(platform, shop_id)
     scoped_store = _ShopKnowledgeStore(store, scoped_knowledge, scope)
     shop_engine = ProductChatEngine(store=scoped_store)
-    is_item_event = event.message_type in ("item", "variation_card", "bundle_message") and bool(event.item_ids)
+    references = card_references(event)
+    is_item_event = bool(references)
     history, product_scopes = recent_context(prior)
     user_turns = [turn for turn in history if turn["role"] == "user"]
-    for turn, scope in zip(user_turns[-2:], product_scopes):
-        turn["product_scope"] = scope
+    for turn, product_scope in zip(user_turns[-2:], product_scopes):
+        turn["product_scope"] = product_scope
     listings = []
-    if is_item_event:
-        for item_id in event.item_ids:
-            try:
-                listing = lookup_shopee_item(item_id, platform=scope["platform"],
-                                             shop_id=scope["shop_id"], shop_name=scope["shop_name"])
-                if listing:
-                    listings.append(listing)
-            except Exception:
-                logger.exception("shopee_card_lookup_failed item_id=%s", item_id)
     stored_cards: list[dict] = []
     stored_card_index = -1
     for index, row in enumerate(prior):
@@ -1190,13 +1138,15 @@ def chat(request: ChatRequest, chat_guest: str | None = Cookie(default=None)) ->
             continue
         payload = row.get("payload") or {}
         cards = payload.get("product_cards") if isinstance(payload.get("product_cards"), list) else []
-        if cards:
+        if cards or payload.get("unresolved_item_ids"):
             stored_card_index = index
             stored_cards = [card for card in cards if isinstance(card, dict)]
     catalog_products = scoped_knowledge.get("products", [])
-    for listing in listings:
-        listing["product_name"] = match_catalog_product(
-            listing["name"], catalog_products, item_id=listing.get("item_id"))
+    if is_item_event:
+        listings, unresolved_card_ids = _resolve_shop_cards(scope, "", [item_id for item_id, _ in references],
+                                                           [name for _, name in references], catalog_products)
+    else:
+        unresolved_card_ids = []
     prior_card_context = []
     for card in stored_cards:
         prior_name = str(card.get("name") or card.get("product_name") or "")
@@ -1206,14 +1156,12 @@ def chat(request: ChatRequest, chat_guest: str | None = Cookie(default=None)) ->
         if product_name:
             prior_card_context.append({"item_id": str(card.get("item_id") or "")[:100],
                                        "name": product_name, "product_name": product_name})
-    found_item_ids = {str(row.get("item_id") or "") for row in listings}
-    unresolved_card_ids = [item_id for item_id in event.item_ids
-                           if item_id not in found_item_ids or not next(
-                               (row.get("product_name") for row in listings if str(row.get("item_id")) == item_id), None)]
+    latest_card_unresolved = stored_card_index >= 0 and bool(
+        (prior[stored_card_index].get("payload") or {}).get("unresolved_item_ids"))
     current_card_context = ([{"item_id": str(row["item_id"]), "name": row["product_name"],
                               "product_name": row["product_name"]}
                              for row in listings if row.get("product_name")]
-                            if is_item_event else prior_card_context)
+                            if is_item_event else [] if latest_card_unresolved else prior_card_context)
     card_models = list(dict.fromkeys(card["product_name"] for card in current_card_context if card.get("product_name")))
     product_anchor = None
     if not is_item_event:
@@ -1283,14 +1231,14 @@ def chat(request: ChatRequest, chat_guest: str | None = Cookie(default=None)) ->
                         "request_id": turn_id,
                         "order_sn": event.order_sn, "media": list(event.media),
                         "attachment_ids": request.attachment_ids, "vision_descriptions": descriptions,
-                        "product_cards": product_cards,
+                        "product_cards": product_cards, "unresolved_item_ids": unresolved_card_ids,
                         "product_name": product_cards[0].get("product_name") if len(product_cards) == 1 else None,
                         "card_title": product_cards[0]["name"] if len(product_cards) == 1 else None,
                         "image_url": product_cards[0].get("image_url") if len(product_cards) == 1 else None}})
     except Exception:
         raise HTTPException(status_code=503, detail="chat_save_failed")
     if is_item_event:
-        if unresolved_card_ids:
+        if unresolved_card_ids and not listings:
             reply = {"status": "handoff_required", "intent": "product_info",
                      "reason": "card_not_in_shop_kb", "answer": "ผมยังยืนยันข้อมูลสินค้าจากรายการที่ส่งมาใน KB ของร้านนี้ไม่ได้ครับ ขอให้เจ้าหน้าที่ช่วยตรวจสอบก่อน",
                      "handoff_required": True, "handoff_reason": "card_not_in_shop_kb",
@@ -1307,10 +1255,12 @@ def chat(request: ChatRequest, chat_guest: str | None = Cookie(default=None)) ->
             reply = shop_engine.answer(question, product_name=unique_models[0] if len(unique_models) == 1 else None,
                                   history=history, session_id=session_id,
                                   vision_evidence=descriptions, card_context=current_card_context,
-                                  commerce_lookup=public_chat_commerce_lookup)
+                                  commerce_lookup=public_chat_commerce_lookup,
+                                  intent_hint="card_followup" if not event.text else None,
+                                  **({"partial_card": True} if unresolved_card_ids else {}))
             reply.update({"product_name": unique_models[0] if len(unique_models) == 1 else reply.get("product_name"),
                           "item_id": listings[0]["item_id"] if len(listings) == 1 else None,
-                          "source_type": "shopee_exact_item", "product_cards": product_cards})
+                          "source_type": "supabase_catalog", "product_cards": product_cards})
         else:
             reply = {"status": "handoff_required", "intent": "product_info",
                      "reason": "item_id_not_found",
@@ -1327,7 +1277,13 @@ def chat(request: ChatRequest, chat_guest: str | None = Cookie(default=None)) ->
                      "reason": "customer_requested_agent",
                      "answer": "บันทึกคำขอให้เจ้าหน้าที่ตรวจสอบแล้วครับ" if record else "ยังบันทึกคำขอไม่ได้ครับ กรุณาลองอีกครั้ง",
                      "case_id": record.get("id") if record else None, "handoff_sent": False}
-    elif event.message_type in ("sticker", "notification", "order", "rating_card") and not question:
+    elif event.message_type == "order" and not question:
+        reply = shop_engine.answer("การ์ดคำสั่งซื้อจากลูกค้า", session_id=session_id,
+                                   intent_hint="order_card", order_reference=event.order_sn)
+    elif event.message_type == "sticker":
+        reply = shop_engine.answer(event.text or "สติกเกอร์จากลูกค้า", history=history, session_id=session_id,
+                                   vision_evidence=descriptions, intent_hint="sticker")
+    elif event.message_type in ("notification", "rating_card") and not question:
         reply = {"status": "answered", "answer": "ได้รับข้อมูลแล้วครับ พิมพ์สิ่งที่อยากให้ช่วยดูต่อได้เลยครับ"}
     elif event.message_type == "unknown":
         reply = {"status": "handoff_required", "bot_status": "need_model", "intent": "unknown",
@@ -1337,10 +1293,11 @@ def chat(request: ChatRequest, chat_guest: str | None = Cookie(default=None)) ->
     else:
         if product_scopes and product_scopes[-1].get("category"):
             anchored_name = None
-        reply = shop_engine.answer(question or "ช่วยดูภาพหรือวิดีโอที่ส่งมา", product_name=request.product_name or anchored_name,
+        reply = shop_engine.answer(question or "[ลูกค้าส่งภาพหรือวิดีโอโดยไม่ได้ระบุคำถาม]", product_name=request.product_name or anchored_name,
                               model_name=request.model_name, history=history, session_id=session_id,
                               vision_evidence=descriptions, card_context=current_card_context,
-                              commerce_lookup=public_chat_commerce_lookup)
+                              commerce_lookup=public_chat_commerce_lookup,
+                              **({"intent_hint": "media_received"} if request.attachment_ids and not question else {}))
     _finalize_handoff_reply(reply)
     try:
         reply["request_id"] = turn_id

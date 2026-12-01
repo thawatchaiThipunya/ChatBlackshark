@@ -99,7 +99,8 @@ class LegacyInputEventTests(unittest.TestCase):
         scope = {"platform": "shopee", "shop_id": "shop-1", "shop_name": "Shop A"}
         product = {"name": "Black Shark PureLoop", "description": "ชื่อรุ่นสินค้าย่อ: PureLoop\nติดตามสุขภาพ 24 ชั่วโมง",
                    "category": "smart watch", "item_ids": None, "source": {"file": "shop.xlsx"}}
-        event = NormalizedChatInput(message_type="item", text="สเปคเป็นยังไง", item_ids=("pureloop-card",))
+        event = NormalizedChatInput(message_type="item", text="สเปคเป็นยังไง", item_ids=("pureloop-card",),
+                                    metadata={"item_names": ["(NewArrival) Black Shark PureLoop Smart Health Tracker สายรัดข้อมืออัจฉริยะ ติดตามสุขภาพ 24 ชม. ใช้งานได้ 14 วัน -1Y"]})
         message = {"event": event, "media": [], "created_timestamp": None}
         conversation = {"legacy_shop_name": "Shop A", "customer_id": "customer-1"}
         listing_name = ("(NewArrival) Black Shark PureLoop Smart Health Tracker "

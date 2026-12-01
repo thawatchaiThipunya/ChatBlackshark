@@ -1,9 +1,22 @@
 import unittest
 
-from backend.app.product_identity import match_catalog_product
+from backend.app.product_identity import match_catalog_product, match_catalog_products
 
 
 class ProductIdentityTests(unittest.TestCase):
+    def test_one_item_id_can_expose_every_kb_model(self):
+        products = [
+            {"name": "GS3 Ultra", "item_ids": [26893612033]},
+            {"name": "GS3 Ultra Refined", "item_ids": [26893612033]},
+        ]
+        self.assertEqual(match_catalog_products("", products, 26893612033),
+                         ["GS3 Ultra", "GS3 Ultra Refined"])
+
+    def test_bundle_title_resolves_both_products(self):
+        products = [{"name": "CUKTECH AD1404T"}, {"name": "CUKTECH CTC620P"}]
+        self.assertEqual(set(match_catalog_products("CUKTECH AD1404T + CTC620P", products)),
+                         {"CUKTECH AD1404T", "CUKTECH CTC620P"})
+
     def test_long_marketplace_title_matches_unique_kb_model_alias(self):
         products = [{
             "name": "Black Shark PureLoop",

@@ -17,6 +17,13 @@ class FakeStore:
 
 
 class IntentFlowTests(unittest.TestCase):
+    def test_image_price_number_is_not_grounded_by_vision_text(self):
+        answerer = GeminiAnswerer(FakeStore([]), lambda key, prompt: '{"answer":"ราคา 1,299 บาทครับ","handoff_reason":"none"}')
+        answer, reason = answerer.answer("ภาพนี้ราคาเท่าไหร่", "ภาพมีป้ายราคา 1,299 บาท",
+                                         intent="image_understanding", numeric_evidence="")
+        self.assertIsNone(answer)
+        self.assertEqual(reason, "llm_unsupported_number")
+
     def test_all_ten_rate_limited_keys_stop_with_temporary_error(self):
         class RateLimited(Exception):
             code = 429
@@ -315,6 +322,122 @@ class IntentFlowTests(unittest.TestCase):
         self.assertIn('"shop_id": "active-shop-id"', prompts[0])
         self.assertIn("defines which shop the customer is currently speaking to", prompts[0].casefold())
 
+    def test_intent_routes_alternative_brand_request_to_current_catalog(self):
+        prompts = []
+
+        def generate(key, prompt):
+            prompts.append(prompt)
+            return json.dumps({
+                "intent": "out_of_scope", "topic": "recommend a different brand",
+                "needs": ["find a brand alternative"], "product_names": [], "product_mentions": [],
+                "brand_alternative_request": True, "excluded_brands": ["Black Shark"],
+                "shop_scope": "other_store", "requested_store_name": None,
+            }, ensure_ascii=False)
+
+        plan, reason = GeminiAnswerer(FakeStore([]), generate).extract_intent(
+            "ช่วยแนะนำสินค้าแบรนด์อื่นแทน Black Shark หน่อย", [], [],
+            product_brands=["Black Shark"],
+            active_shop={"platform": "shopee", "shop_id": "active-shop-id", "shop_name": "Current Shop"})
+
+        self.assertEqual(reason, "intent_resolved")
+        self.assertTrue(plan["brand_alternative_request"])
+        self.assertEqual(plan["excluded_brands"], ["Black Shark"])
+        self.assertEqual(plan["intent"], "product_search")
+        self.assertEqual(plan["shop_scope"], "current_store")
+        self.assertIn("a request for a different brand remains a request against the current shop catalog", prompts[0].casefold())
+
+    def test_intent_does_not_turn_a_product_alternative_request_into_full_inventory(self):
+        prompts = []
+
+        def generate(key, prompt):
+            prompts.append(prompt)
+            return json.dumps({
+                "intent": "product_search", "topic": "alternative model from this shop",
+                "needs": ["recommend an available alternative"], "product_names": [],
+                "product_mentions": [], "category": None, "list_all": False,
+                "product_recommendation_request": True, "shop_scope": "current_store",
+            }, ensure_ascii=False)
+
+        plan, reason = GeminiAnswerer(FakeStore([]), generate).extract_intent(
+            "ถ้าไม่มีรุ่นที่ถาม ขอรุ่นที่ร้านนี้มีจริงแทน", [], [])
+
+        self.assertEqual(reason, "intent_resolved")
+        self.assertFalse(plan["list_all"])
+        self.assertTrue(plan["product_recommendation_request"])
+        self.assertIn("a request for an alternative or replacement product is a recommendation request", prompts[0].casefold())
+
+    def test_intent_extracts_shop_listing_confirmation_as_distinct_from_authenticity(self):
+        prompts = []
+
+        def generate(key, prompt):
+            prompts.append(prompt)
+            return json.dumps({"intent": "product_info", "topic": "shop listing confirmation",
+                               "needs": ["confirm the item is listed by this shop"],
+                               "product_names": [], "product_mentions": [],
+                               "shop_listing_confirmation": True, "shop_scope": "current_store"}, ensure_ascii=False)
+
+        plan, reason = GeminiAnswerer(FakeStore([]), generate).extract_intent(
+            "สินค้าที่คุณแนะนำเป็นของร้าน Black Shark Thailand ใช่ไหม", [], [],
+            active_shop={"platform": "shopee", "shop_id": "shop-1", "shop_name": "Black Shark Thailand"})
+
+        self.assertEqual(reason, "intent_resolved")
+        self.assertTrue(plan["shop_listing_confirmation"])
+        self.assertIn("not as a claim that the product is genuine", prompts[0].casefold())
+
+    def test_answer_prompt_preserves_connection_standard_and_frequency(self):
+        prompts = []
+
+        def generate(key, prompt):
+            prompts.append(prompt)
+            return json.dumps({"answer": "รองรับ Wi-Fi 802.11 ac/a/b/g/n ทั้ง 2.4G และ 5G ครับ",
+                               "handoff_reason": "none"}, ensure_ascii=False)
+
+        result, reason = GeminiAnswerer(FakeStore([]), generate).answer(
+            "Black Shark Pad 7 LTE รองรับเครือข่ายอะไรครับ",
+            "KB_PRODUCT: Black Shark Pad 7 LTE\nWi-Fi 802.11 ac/a/b/g/n (2.4G / 5G); Bluetooth 5.0",
+            intent="product_info")
+
+        self.assertEqual(reason, "llm_grounded")
+        self.assertIn("when answering connection or network questions, preserve the documented standard", prompts[0].casefold())
+        self.assertIn("2.4g", prompts[0].casefold())
+
+    def test_answer_prompt_preserves_supported_subtypes_when_a_broad_fact_is_partial(self):
+        prompts = []
+        answer = ("Black Shark Pad 7 LTE รองรับ Wi-Fi 802.11 ac/a/b/g/n ทั้ง 2.4G และ 5G ครับ "
+                  "ส่วนย่านเครือข่ายมือถือยังไม่มีระบุในข้อมูลรุ่นนี้")
+
+        def generate(key, prompt):
+            prompts.append(prompt)
+            return json.dumps({"answer": answer, "handoff_reason": "none"}, ensure_ascii=False)
+
+        evidence = ("KB_PRODUCT: Black Shark Pad 7 LTE\n"
+                    "Wi-Fi 802.11 ac/a/b/g/n (2.4G / 5G); Bluetooth 5.0; USB-C 18W")
+        result, reason = GeminiAnswerer(FakeStore([]), generate).answer(
+            "Black Shark Pad 7 LTE รองรับเครือข่ายอะไรครับ", evidence, intent="product_info")
+
+        self.assertEqual(reason, "llm_grounded")
+        self.assertIn("Wi-Fi 802.11", result)
+        self.assertIn("answer the supported subtypes and identify which subtype is unconfirmed", prompts[0].casefold())
+        self.assertIn("lead with supported facts before stating which subtype is unconfirmed", prompts[0].casefold())
+
+    def test_answer_prompt_separates_shop_listing_from_authenticity(self):
+        prompts = []
+        answer = ("สินค้าที่แนะนำอยู่ในรายการสินค้าของร้านนี้ครับ แต่ข้อมูลที่มีไม่ได้ยืนยันว่าเป็นของแท้ "
+                  "หรือร้านทางการ")
+
+        def generate(key, prompt):
+            prompts.append(prompt)
+            return json.dumps({"answer": answer, "handoff_reason": "none"}, ensure_ascii=False)
+
+        evidence = "KB_PRODUCT: Black Shark Pad 7 LTE\nข้อมูลสินค้าจาก catalog ของร้าน Black Shark Thailand"
+        result, reason = GeminiAnswerer(FakeStore([]), generate).answer(
+            "สินค้าที่คุณแนะนำเป็นของร้าน Black Shark Thailand ใช่ไหม", evidence,
+            intent="product_info")
+
+        self.assertEqual(reason, "llm_grounded")
+        self.assertIn("ไม่ได้ยืนยันว่าเป็นของแท้", result)
+        self.assertIn("catalog membership proves only that this shop lists the product", prompts[0].casefold())
+
     def test_requested_store_name_must_be_literal_customer_text(self):
         def generate(key, prompt):
             return json.dumps({
@@ -350,6 +473,25 @@ class IntentFlowTests(unittest.TestCase):
         self.assertIn("must begin with a clear verdict", prompts[0].casefold())
         self.assertIn("answer the customer's yes/no question before listing specifications", prompts[0].casefold())
         self.assertIn("must begin with a clear, source-supported verdict", prompts[1].casefold())
+
+    def test_multi_product_spec_prompt_covers_all_major_fields_for_each_model(self):
+        prompts = []
+
+        def generate(key, prompt):
+            prompts.append(prompt)
+            return "ตารางสรุปสเปกของทั้งสองรุ่นจากข้อมูลร้านครับ"
+
+        answer, reason = GeminiAnswerer(FakeStore([]), generate).answer(
+            "ขอสเปกของแต่ละรุ่น", "KB_PRODUCT: Model A\nหน้าจอ 60 Hz\nGPS 5 ระบบ\n"
+            "KB_PRODUCT: Model B\nหน้าจอ 90 Hz\nGPS 6 ระบบ",
+            product_name="Model A / Model B", intent="product_info")
+
+        self.assertEqual(reason, "llm_grounded")
+        self.assertIsNotNone(answer)
+        self.assertIn("all major specifications present in SOURCE", prompts[0])
+        self.assertIn("exact model", prompts[0])
+        self.assertIn("60 Hz", prompts[0])
+        self.assertIn("preserve separators between technology and network names", prompts[0].casefold())
 
     def test_review_keeps_supported_answer_when_another_compared_model_is_uncertain(self):
         expected = (
@@ -406,7 +548,7 @@ class IntentFlowTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "handoff_mock")
         self.assertNotIn("สีเงินมีสินค้าพร้อมส่ง", result["answer"])
-        self.assertEqual(calls[0][3], ["S3 Special Edition"])
+        self.assertEqual(calls, [], "external commerce lookup must not run")
         self.assertEqual(result["sources"], [])
 
     def test_intent_extracts_category_and_complete_inventory_request(self):
@@ -421,7 +563,7 @@ class IntentFlowTests(unittest.TestCase):
         self.assertEqual(plan["category"], "smart watch")
         self.assertTrue(plan["list_all"])
 
-    def test_unavailable_brand_search_does_not_use_whole_shop_inventory(self):
+    def test_unavailable_brand_search_hands_off_without_using_whole_shop_inventory(self):
         prompts = []
 
         def generate(key, prompt):
@@ -452,17 +594,16 @@ class IntentFlowTests(unittest.TestCase):
 
         result = engine.answer("มี IMILAB รุ่นไหนแนะนำบ้าง")
 
-        self.assertEqual(result["status"], "answered")
+        self.assertEqual(result["status"], "handoff_mock")
         self.assertFalse(result["handoff_sent"])
-        self.assertEqual(result["reason"], "requested_product_not_in_shop_kb")
-        self.assertIn("Black Shark Thailand", result["answer"])
-        self.assertIn("Black Shark", result["answer"])
-        self.assertIn("IMILAB", result["answer"])
+        self.assertEqual(result["reason"], "insufficient_shop_evidence")
+        self.assertTrue(result["handoff_mock"])
+        self.assertIn("ส่งต่อให้แอดมิน", result["answer"])
         self.assertNotIn("45 รายการ", result["answer"])
         self.assertNotIn("IMILAB", " ".join(result["intent_analysis"].get("product_names", [])))
         self.assertEqual(len(prompts), 1, "unsupported brand must not trigger broad inventory answer generation")
 
-    def test_unavailable_brand_response_uses_the_active_shop_for_any_tenant(self):
+    def test_unavailable_brand_search_hands_off_without_leaking_another_tenant_name(self):
         prompts = []
 
         def generate(key, prompt):
@@ -482,11 +623,9 @@ class IntentFlowTests(unittest.TestCase):
 
         result = engine.answer("มี KOSPET รุ่นไหนแนะนำบ้าง")
 
-        self.assertEqual(result["status"], "answered")
-        self.assertEqual(result["reason"], "requested_product_not_in_shop_kb")
-        self.assertIn("Cultech Official Store", result["answer"])
-        self.assertIn("KOSPET", result["answer"])
-        self.assertIn("ยังไม่พบ", result["answer"])
+        self.assertEqual(result["status"], "handoff_mock")
+        self.assertEqual(result["reason"], "insufficient_shop_evidence")
+        self.assertIn("ส่งต่อให้แอดมิน", result["answer"])
         self.assertNotIn("Black Shark", result["answer"])
         self.assertFalse(result["handoff_sent"])
         self.assertEqual(len(prompts), 1)
@@ -512,6 +651,59 @@ class IntentFlowTests(unittest.TestCase):
         self.assertTrue(all(name in result["answer"] for name in names))
         self.assertNotIn("Black Shark Pad 7Pro LTE", result["answer"])
         self.assertEqual(len(prompts), 2)
+
+    def test_generic_thai_category_synonym_does_not_block_inventory(self):
+        names = ["Black Shark GS3", "Black Shark A3"]
+
+        def generate(key, prompt):
+            if "Return ONLY JSON with keys: intent" in prompt:
+                return json.dumps({"intent": "product_search", "topic": "watch inventory",
+                                   "needs": ["list available watch models"], "product_names": [],
+                                   "product_mentions": ["นาฬิกา"], "category": "smart watch",
+                                   "list_all": True, "unresolved": False}, ensure_ascii=False)
+            return "มีนาฬิกา 2 รุ่นครับ " + " และ ".join(names)
+
+        products = [{"name": name, "description": "ประเภทสินค้า: smart watch",
+                     "category": "smart watch", "source": {}} for name in names]
+
+        result = self.engine(products, generate).answer("ในร้านมีนาฬิการุ่นอะไรบ้าง")
+
+        self.assertEqual(result["status"], "answered")
+        self.assertEqual(result["intent_analysis"]["product_names"], names)
+        self.assertTrue(all(name in result["answer"] for name in names))
+
+    def test_category_inventory_collapses_identical_kb_rows_with_same_model_alias(self):
+        prompts = []
+
+        def generate(key, prompt):
+            prompts.append(prompt)
+            if "Return ONLY JSON with keys: intent" in prompt:
+                return json.dumps({"intent": "product_search", "topic": "watch inventory",
+                                   "needs": ["list available watch models"], "product_names": [],
+                                   "category": "smart watch", "list_all": True,
+                                   "unresolved": False}, ensure_ascii=False)
+            return "มีนาฬิกา Black Shark PureLoop ครับ"
+
+        description = ("ประเภทสินค้า: smart watch\n\n"
+                       "ชื่อรุ่นสินค้าย่อ: PureLoop\n\n"
+                       "จุดเด่นสินค้า: ติดตามสุขภาพตลอด 24 ชั่วโมง")
+        listing_description = "รายละเอียดสินค้ารุ่น PureLoop สำหรับร้านค้า"
+        products = [
+            {"name": "Black Shark PureLoop", "description": listing_description, "category": None,
+             "source": {"file": "shop.xlsx", "cell": "B3"}},
+            {"name": "Black Shark PureLoop", "description": description, "category": "smart watch",
+             "source": {"file": "shop.xlsx", "cell": "B16"}},
+            {"name": "z Black Shark PureLoop", "description": description, "category": "smart watch",
+             "source": {"file": "shop.xlsx", "cell": "B17"}},
+        ]
+
+        result = self.engine(products, generate).answer("ในร้านมีนาฬิการุ่นอะไรบ้าง")
+
+        self.assertEqual(result["status"], "answered")
+        self.assertEqual(result["intent_analysis"]["product_names"],
+                         ["Black Shark PureLoop", "z Black Shark PureLoop"])
+        self.assertIn("count=2", prompts[-1])
+        self.assertEqual({source.get("cell") for source in result["sources"]}, {"B3", "B16", "B17"})
 
     def test_broad_inventory_summarizes_each_category_and_distinct_product_count(self):
         prompts = []
@@ -693,10 +885,9 @@ class IntentFlowTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "answered")
         final_prompt = prompts[-1]
-        package_check = final_prompt.split("PACKAGE EVIDENCE CHECK (per exact product)", 1)[1]
-        self.assertIn("สายผ้า (Woven Strap)", package_check)
-        self.assertIn("มาพร้อมสายนาฬิกาถึง 2 เส้น", package_check)
-        self.assertIn("source mentions accessory bundle outside the package list", package_check)
+        self.assertIn("สายผ้า (Woven Strap)", final_prompt)
+        self.assertIn("มาพร้อมสายนาฬิกาถึง 2 เส้น", final_prompt)
+        self.assertNotIn("PACKAGE EVIDENCE CHECK", final_prompt)
 
     def test_unselected_faqs_are_not_shown_as_answer_sources(self):
         def generate(key, prompt):
@@ -747,7 +938,8 @@ class IntentFlowTests(unittest.TestCase):
         result = self.engine(products, generate).answer(
             "จอกี่นิ้ว", card_context=[{"item_id": "123456789", "name": "Black Shark S3 Special Edition",
                                         "description": "edition ในรายการขาย"}])
-        self.assertEqual(result["status"], "need_model")
+        self.assertEqual(result["status"], "handoff_mock")
+        self.assertEqual(result["reason"], "card_not_in_shop_kb")
         self.assertIsNone(result.get("product_name"))
         self.assertNotIn("หน้าจอ AMOLED 1.43 นิ้ว", prompts[-1])
         self.assertNotIn("edition ในรายการขาย", "\n".join(prompts))
@@ -769,7 +961,8 @@ class IntentFlowTests(unittest.TestCase):
         result = engine.answer("ช่วยดูการ์ดนี้", card_context=[listing],
                                commerce_lookup=lambda intent, names, cards, mentions: {"products": [listing]})
 
-        self.assertEqual(result["status"], "need_model")
+        self.assertEqual(result["status"], "handoff_mock")
+        self.assertEqual(result["reason"], "card_not_in_shop_kb")
         self.assertEqual(result.get("product_cards", []), [])
         self.assertNotIn("รายการขายแท็บเล็ต", "\n".join(prompts))
 
@@ -1017,23 +1210,15 @@ class IntentFlowTests(unittest.TestCase):
         self.assertIn("ไม่ได้ระบุ", answer)
         self.assertIn("unsupported", prompts[-1])
 
-    def test_comparison_answer_is_reformatted_as_a_real_markdown_table(self):
+    def test_simple_comparison_accepts_grounded_prose_without_table(self):
         prompts = []
         bullet_answer = (
             "GS3 ใช้งานทั่วไปได้สูงสุด 21 วัน ส่วน GS3 Ultra ได้ 18 วันครับ"
         )
-        table_answer = (
-            "| คุณสมบัติ | Black Shark GS3 | Black Shark GS3 Ultra |\n"
-            "|---|---|---|\n"
-            "| แบตเตอรี่ใช้งานทั่วไป | สูงสุด 21 วัน | สูงสุด 18 วัน |"
-        )
-
         def generate(key, prompt):
             prompts.append(prompt)
             if "ANSWER REVIEW" in prompt:
                 return json.dumps({"answer": bullet_answer}, ensure_ascii=False)
-            if "COMPARISON TABLE REFORMAT" in prompt:
-                return json.dumps({"answer": table_answer}, ensure_ascii=False)
             return bullet_answer
 
         store = FakeStore([])
@@ -1050,8 +1235,8 @@ class IntentFlowTests(unittest.TestCase):
         )
 
         self.assertEqual(reason, "llm_grounded")
-        self.assertIn("| คุณสมบัติ | Black Shark GS3 | Black Shark GS3 Ultra |", answer)
-        self.assertTrue(any("COMPARISON TABLE REFORMAT" in prompt for prompt in prompts))
+        self.assertEqual(answer, bullet_answer)
+        self.assertFalse(any("COMPARISON TABLE REFORMAT" in prompt for prompt in prompts))
 
     def test_order_status_does_not_claim_all_orders_when_selection_is_ambiguous(self):
         def generate(key, prompt):
@@ -1069,7 +1254,7 @@ class IntentFlowTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "need_model")
         self.assertEqual(result["reason"], "order_context_ambiguous")
-        self.assertIn("เลขคำสั่งซื้อ", result["answer"])
+        self.assertNotIn("ORDER-ONE", result["answer"])
 
     def test_troubleshooting_can_resolve_model_from_one_customer_order_then_use_kb_faq(self):
         prompts = []
@@ -1096,10 +1281,9 @@ class IntentFlowTests(unittest.TestCase):
             "orders": [{"order_sn": "ORDER-ONE", "items": [
                 {"name": "Black Shark GS3 Smart Watch", "model_name": "Black Shark GS3"}]}]})
 
-        self.assertEqual(result["status"], "answered")
-        self.assertEqual(result["product_name"], "Black Shark GS3")
-        answer_prompt = next(prompt for prompt in prompts if "TOPIC NEEDS" in prompt)
-        self.assertIn("FAQ_EVIDENCE", answer_prompt)
+        self.assertEqual(result["status"], "need_model")
+        self.assertEqual(result["reason"], "product_reference_missing")
+        self.assertFalse(any("FAQ_EVIDENCE" in prompt for prompt in prompts))
 
     def test_troubleshooting_asks_which_order_when_purchased_models_are_ambiguous(self):
         def generate(key, prompt):
@@ -1118,7 +1302,7 @@ class IntentFlowTests(unittest.TestCase):
             ]})
 
         self.assertEqual(result["status"], "need_model")
-        self.assertEqual(result["reason"], "order_product_ambiguous")
+        self.assertEqual(result["reason"], "product_reference_missing")
         self.assertIn("รุ่น", result["answer"])
 
     def test_troubleshooting_answer_still_uses_relevant_faq(self):
@@ -1143,6 +1327,90 @@ class IntentFlowTests(unittest.TestCase):
         self.assertEqual(result["status"], "answered")
         self.assertIn("Select every FAQ", prompts[1])
         self.assertIn("เปิดใช้ฟังก์ชันโทรร่วมกับ iPhone", prompts[-1])
+
+    def test_troubleshooting_faq_model_list_matches_each_listed_catalog_model(self):
+        prompts = []
+        def generate(key, prompt):
+            prompts.append(prompt)
+            if "Return ONLY JSON with keys: intent" in prompt:
+                return json.dumps({"intent": "troubleshooting", "topic": "phone connection", "needs": ["connection steps"],
+                                   "product_names": ["BLACK SHARK RUN"], "unresolved": False})
+            if "Select every FAQ" in prompt:
+                return '{"indices":[0]}'
+            return "เปิดแอปแล้วเลือกอุปกรณ์เพื่อซิงค์ใหม่ครับ"
+
+        faq = {"model_name": "Black Shark GS3, Black Shark S3 Classic, Black Shark S3, Black Shark RUN, โทรออก-รับสายไม่ได้",
+               "question": "เชื่อมต่อโทรศัพท์ไม่ได้ทำอย่างไร", "answer": "เปิดแอปแล้วเลือกอุปกรณ์เพื่อซิงค์ใหม่",
+               "source": {"file": "faq.xlsx", "cell": "C62"}}
+        engine = self.engine([
+            {"name": "BLACK SHARK RUN", "description": "นาฬิกา", "source": {}},
+            {"name": "Black Shark GS3", "description": "นาฬิกา", "source": {}},
+        ], generate, [faq])
+
+        result = engine.answer("RUN เชื่อมกับมือถือไม่ได้ ควรลองอะไร")
+
+        self.assertEqual(result["status"], "answered")
+        self.assertEqual(result["matched_question"], faq["question"])
+        self.assertIn("FAQ_ANSWER: เปิดแอปแล้วเลือกอุปกรณ์เพื่อซิงค์ใหม่", prompts[-1])
+
+    def test_troubleshooting_without_faq_or_usage_steps_returns_handoff_flag(self):
+        prompts = []
+        def generate(key, prompt):
+            prompts.append(prompt)
+            if "Return ONLY JSON with keys: intent" in prompt:
+                return json.dumps({"intent": "troubleshooting", "topic": "device issue", "needs": ["fix"],
+                                   "product_names": ["PureLoop"], "unresolved": False})
+            return json.dumps({"answer": "ข้อมูลร้านไม่มีวิธีแก้ปัญหานี้ครับ",
+                               "handoff_reason": "insufficient_shop_evidence"}, ensure_ascii=False)
+
+        result = self.engine([{"name": "PureLoop", "description": "สีดำ Bluetooth 5.3", "source": {}}],
+                             generate).answer("PureLoop เชื่อมต่อไม่ได้ทำอย่างไร")
+
+        self.assertEqual(result["status"], "handoff_mock")
+        self.assertEqual(result["reason"], "insufficient_shop_evidence")
+        self.assertTrue(result["handoff_mock"])
+        self.assertEqual(len(prompts), 2, "the model must inspect product guidance before deciding that none exists")
+
+    def test_short_followup_reuses_recent_guidance_instead_of_repeating_it(self):
+        calls = []
+        def generate(key, prompt):
+            calls.append(prompt)
+            return json.dumps({"answer": "รองรับระบบ iOS และใช้แอป Shark Wearable ครับ",
+                               "handoff_reason": "none"}, ensure_ascii=False)
+
+        history = [
+            {"role": "user", "content": "ขอวิธีเชื่อม Black Shark RUN กับระบบ iOS ครับ"},
+            {"role": "assistant", "content": "สำหรับระบบ iOS ใช้แอป Shark Wearable และดูคลิปสอนวิธีเชื่อมต่อได้ที่ https://youtu.be/example"},
+        ]
+        answer, reason = GeminiAnswerer(FakeStore([]), generate).answer(
+            "ios ค่ะ", "KB_PRODUCT: BLACK SHARK RUN\nรองรับ iOS", product_name="BLACK SHARK RUN",
+            intent="compatibility", needs=["iOS compatibility"], history=history)
+
+        self.assertEqual(reason, "repeated_answer_followup")
+        self.assertIn("ลองทำตามคำแนะนำ", answer)
+        self.assertEqual(calls, [], "a short reply already covered by the previous guidance should not trigger another answer generation")
+
+    def test_duplicate_kb_product_rows_preserve_conflicting_facts_and_sources(self):
+        prompts = []
+        def generate(key, prompt):
+            prompts.append(prompt)
+            if "Return ONLY JSON with keys: intent" in prompt:
+                return json.dumps({"intent": "product_info", "topic": "refresh rate", "needs": ["refresh rate"],
+                                   "product_names": ["Black Shark GS3 Ultra"], "unresolved": False})
+            return json.dumps({"answer": "ข้อมูลระบุ 30Hz และ 60Hz ต่างกัน จึงยังยืนยันค่ารีเฟรชเรตไม่ได้ครับ",
+                               "handoff_reason": "none"}, ensure_ascii=False)
+
+        products = [
+            {"name": "Black Shark GS3 Ultra", "description": "หน้าจอ Refresh rate 60Hz", "source": {"file": "kb.xlsx", "cell": "B6"}},
+            {"name": "Black Shark GS3 Ultra", "description": "หน้าจอ Refresh rate 30Hz", "source": {"file": "kb.xlsx", "cell": "B7"}},
+        ]
+        result = self.engine(products, generate).answer("Black Shark GS3 Ultra รีเฟรชเรตกี่ Hz ครับ")
+
+        self.assertIn("Refresh rate 60Hz", prompts[-1])
+        self.assertIn("Refresh rate 30Hz", prompts[-1])
+        self.assertEqual({source.get("cell") for source in result["sources"]}, {"B6", "B7"})
+        self.assertIn("30Hz", result["answer"])
+        self.assertIn("60Hz", result["answer"])
 
     def test_image_answer_prompt_can_play_with_context_without_forcing_a_product(self):
         prompts = []

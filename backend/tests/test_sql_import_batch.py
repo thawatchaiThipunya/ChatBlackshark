@@ -67,6 +67,25 @@ class SqlImportBatchTests(unittest.TestCase):
             result.stdout,
         )
 
+    def test_brand_import_uses_explicit_source_label_then_matching_name_prefix(self):
+        data = {"products": [
+            {"name": "Orbit A1", "description": "แบรนด์: Orbit\nรุ่น A1", "source": {}},
+            {"name": "Orbit B2", "description": "รุ่น B2", "source": {}},
+            {"name": "Unknown C3", "description": "รุ่น C3", "source": {}},
+        ], "faqs": []}
+        with tempfile.TemporaryDirectory() as temporary:
+            data_path = Path(temporary) / "kb.json"
+            data_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, "backend/scripts/sql_import_batch.py", "products", "0", "3",
+                 "--data", str(data_path)], cwd=ROOT, check=True, capture_output=True, text=True)
+        rows = decoded_rows(result.stdout)
+        self.assertEqual([(row["brand"], row["brand_source"]) for row in rows], [
+            ("Orbit", "description_label"),
+            ("Orbit", "product_name_prefix_verified_lexicon"),
+            (None, None),
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

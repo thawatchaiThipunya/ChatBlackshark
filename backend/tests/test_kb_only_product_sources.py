@@ -12,7 +12,8 @@ class KBOnlyProductSourceTests(unittest.TestCase):
         self.token = "t" * 40
         self.scope = {"platform": "shopee", "shop_id": "111", "shop_name": "Shop A"}
         self.knowledge = {
-            "products": [{"name": "Acme Watch X", "description": "จอ AMOLED 1.4 นิ้ว", "source": {"file": "a.xlsx"}}],
+            "products": [{"name": "Acme Watch X", "description": "จอ AMOLED 1.4 นิ้ว",
+                          "item_ids": [123], "source": {"file": "a.xlsx"}}],
             "faqs": [],
         }
 
@@ -46,7 +47,7 @@ class KBOnlyProductSourceTests(unittest.TestCase):
             "models": [{"model_name": "Red", "available": 99}], "tier_variation": [{"options": ["Red"]}],
         }
         self.run_test_answer({"question": "จอกี่นิ้ว", "platform": "shopee", "shop_id": "111",
-                              "item_ids": ["123"]},
+                              "item_ids": ["123"], "item_names": ["Acme Watch X"]},
                              card_map={"123": mongo_listing}, engine_type=engine)
         self.assertEqual(engine.call_kwargs["card_context"], [
             {"item_id": "123", "name": "Acme Watch X", "product_name": "Acme Watch X"}
@@ -61,9 +62,11 @@ class KBOnlyProductSourceTests(unittest.TestCase):
             "456": {"item_id": "456", "name": "Acme Charger Y", "description": "external"},
             "123": {"item_id": "123", "name": "Acme Watch X", "description": "external"},
         }
-        self.knowledge["products"].append({"name": "Acme Charger Y", "description": "USB-C", "source": {}})
+        self.knowledge["products"].append({"name": "Acme Charger Y", "description": "USB-C",
+                                           "item_ids": [456], "source": {}})
         self.run_test_answer({"question": "สองชิ้นนี้ใช้ด้วยกันไหม", "platform": "shopee", "shop_id": "111",
-                              "item_ids": ["123", "456"]}, card_map=rows, engine_type=engine)
+                              "item_ids": ["123", "456"], "item_names": ["Acme Watch X", "Acme Charger Y"]},
+                             card_map=rows, engine_type=engine)
         self.assertEqual(engine.call_kwargs["card_context"], [
             {"item_id": "123", "name": "Acme Watch X", "product_name": "Acme Watch X"},
             {"item_id": "456", "name": "Acme Charger Y", "product_name": "Acme Charger Y"},
@@ -114,7 +117,8 @@ class KBOnlyProductSourceTests(unittest.TestCase):
         mongo_card = {"item_id": "123", "name": "Acme Watch X", "description": "EXTERNAL FACT",
                       "models": [{"model_name": "Blue", "available": 8}]}
         request = main.TicketAnswerRequest(conversation_id="conv", message_id="msg", platform="shopee", shop_id="111")
-        event = normalize_chat_input({"message_type": "item", "item_id": "123", "text": "จอกี่นิ้ว"})
+        event = normalize_chat_input({"message_type": "item", "item_id": "123",
+                                      "item_name": "Acme Watch X", "text": "จอกี่นิ้ว"})
         message = {"event": event, "media": [], "created_timestamp": None}
         conversation = {"legacy_shop_name": "Shop A", "customer_id": "cust"}
         with patch.object(main, "_shop_context", return_value=(self.scope, self.knowledge)), \
@@ -133,10 +137,11 @@ class KBOnlyProductSourceTests(unittest.TestCase):
         self.assertEqual(engine.call_kwargs["commerce_lookup"]("product_info", ["Acme Watch X"],
                                                                  engine.call_kwargs["card_context"]), {})
 
-    def test_botworker_card_bundle_fails_closed_if_any_id_lacks_kb_identity(self):
+    def test_botworker_card_bundle_passes_only_verified_kb_identity(self):
         engine = CapturingEngine
         request = main.TicketAnswerRequest(conversation_id="conv", message_id="msg", platform="shopee", shop_id="111")
         event = normalize_chat_input({"message_type": "bundle_message", "item_ids": ["123", "456"],
+                                      "item_names": ["Acme Watch X", "Unknown Charger Z"],
                                       "text": "ใช้คู่กันได้ไหม"})
         message = {"event": event, "media": [], "created_timestamp": None}
         conversation = {"legacy_shop_name": "Shop A", "customer_id": "cust"}
@@ -151,12 +156,14 @@ class KBOnlyProductSourceTests(unittest.TestCase):
              }), patch.object(main, "ProductChatEngine", engine):
             body = main._answer_legacy_message(request)
 
-        self.assertEqual(body["status"], "handoff_required")
-        self.assertTrue(body["handoff_required"])
-        self.assertEqual(body["handoff_reason"], "card_not_in_shop_kb")
-        self.assertIn("KB", body["handoff_explanation"])
+        self.assertEqual(body["status"], "answered")
+        self.assertFalse(body["handoff_required"])
         self.assertEqual(body["unresolved_item_ids"], ["456"])
-        self.assertFalse(engine.called)
+        self.assertTrue(engine.called)
+        self.assertTrue(engine.call_kwargs["partial_card"])
+        self.assertEqual(engine.call_kwargs["card_context"], [
+            {"item_id": "123", "name": "Acme Watch X", "product_name": "Acme Watch X"},
+        ])
 
     def test_botworker_order_status_lookup_is_scoped_to_conversation_customer_and_shop(self):
         engine = CapturingEngine
@@ -178,7 +185,7 @@ class KBOnlyProductSourceTests(unittest.TestCase):
 
         find_order.assert_called_once_with("buyer-7", "Shop A", "ORDER-123")
         list_orders.assert_not_called()
-        self.assertEqual(result, {"orders": [{"order_sn": "ORDER-123"}]})
+        self.assertEqual(result, {"orders": [{"order_sn": "ORDER-123"}], "order_reference": "ORDER-123"})
 
     def test_botworker_order_lookup_requests_clarification_for_multiple_unmatched_orders(self):
         engine = CapturingEngine
@@ -198,8 +205,8 @@ class KBOnlyProductSourceTests(unittest.TestCase):
             main._answer_legacy_message(request)
             result = engine.call_kwargs["commerce_lookup"]("order_status", [], [], [])
 
-        list_orders.assert_called_once_with("buyer-7", "Shop A", 20)
-        self.assertEqual(result, {"orders": [], "needs_clarification": True})
+        list_orders.assert_called_once_with("buyer-7", "Shop A", limit=10)
+        self.assertEqual(result, {"orders": orders, "needs_clarification": True})
 
     def test_botworker_troubleshooting_can_read_customer_orders_only_for_product_identity(self):
         engine = CapturingEngine
@@ -221,9 +228,9 @@ class KBOnlyProductSourceTests(unittest.TestCase):
             identity = lookup("troubleshooting", [], [], [])
             facts = lookup("troubleshooting", ["Acme Watch X"], [], [])
 
-        list_orders.assert_called_once_with("buyer-7", "Shop A", 20)
-        self.assertEqual(identity, {"orders": orders})
-        self.assertEqual(facts, {})
+        list_orders.assert_not_called()
+        self.assertEqual(identity, {"unavailable": True})
+        self.assertEqual(facts, {"unavailable": True})
 
 
 class CapturingEngine:

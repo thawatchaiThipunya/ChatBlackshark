@@ -67,6 +67,20 @@ def _ids(value: Any) -> list[str]:
     return result
 
 
+def card_references(event: NormalizedChatInput) -> list[tuple[str, str]]:
+    if event.message_type not in {"item", "variation_card", "bundle_message"}:
+        return []
+    own = event.metadata.get("own_card_references")
+    if own is None:
+        names = event.metadata.get("item_names") or []
+        own = [(event.item_ids[i] if i < len(event.item_ids) else "",
+                names[i] if i < len(names) else "") for i in range(max(len(event.item_ids), len(names)))]
+    pairs = list(dict.fromkeys([*own, *(pair for child in event.children for pair in card_references(child))]))
+    named_ids = {item_id for item_id, name in pairs if name}
+    return [(item_id, name) for item_id, name in pairs
+            if name or (item_id and item_id not in named_ids)][:10]
+
+
 def normalize_chat_input(raw_payload: object | None, fallback_text: str = "") -> NormalizedChatInput:
     raw = raw_payload if isinstance(raw_payload, dict) else {}
     data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
@@ -109,6 +123,7 @@ def normalize_chat_input(raw_payload: object | None, fallback_text: str = "") ->
                 media.append({"image_url": value})
     raw_children = envelope.get("children") or content.get("children") or raw.get("children") or []
     children = tuple(normalize_chat_input(child) for child in raw_children[:10] if isinstance(child, dict)) if isinstance(raw_children, list) else ()
+    own_ids = ids[:]
     if typ == "bundle_message":
         for child in children:
             for item_id in child.item_ids:
@@ -117,6 +132,32 @@ def normalize_chat_input(raw_payload: object | None, fallback_text: str = "") ->
         if not text:
             text = " ".join(child.text for child in children if child.text)[:1000]
     metadata: dict[str, object] = {}
+    item_names: list[str] = []
+    for source in sources:
+        for field_name in ("item_name", "product_name", "item_names"):
+            value = source.get(field_name)
+            values = value if isinstance(value, list) else [value]
+            for candidate in values:
+                if isinstance(candidate, str) and candidate.strip() and candidate.strip() not in item_names:
+                    item_names.append(candidate.strip()[:300])
+    explicit_pairs = next(((source["item_ids"], source["item_names"]) for source in sources
+                           if isinstance(source.get("item_ids"), list) and isinstance(source.get("item_names"), list)), None)
+    if explicit_pairs:
+        parallel_ids, parallel_names = explicit_pairs
+        metadata["own_card_references"] = [
+            (_id(parallel_ids[i]) if i < len(parallel_ids) else "",
+             str(parallel_names[i] or "").strip()[:300] if i < len(parallel_names) else "")
+            for i in range(min(max(len(parallel_ids), len(parallel_names)), 10))]
+    elif typ == "bundle_message" or children:
+        metadata["own_card_references"] = [
+            (own_ids[i] if i < len(own_ids) else "", item_names[i] if i < len(item_names) else "")
+            for i in range(min(max(len(own_ids), len(item_names)), 10))]
+    for child in children:
+        for candidate in child.metadata.get("item_names", []):
+            if isinstance(candidate, str) and candidate not in item_names:
+                item_names.append(candidate)
+    if item_names:
+        metadata["item_names"] = item_names[:10]
     if typ == "bundle_message":
         raw_messages = content.get("messages") or envelope.get("messages")
         if isinstance(raw_messages, list):

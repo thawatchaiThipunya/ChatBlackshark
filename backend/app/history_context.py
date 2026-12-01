@@ -22,6 +22,11 @@ def recent_context(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]]
             if row["role"] == "user":
                 descriptions = payload.get("vision_descriptions") or []
                 turn["vision_descriptions"] = [str(value) for value in descriptions if value]
+                if payload.get("unresolved_item_ids"):
+                    turn["unresolved_card"] = True
+                    turn["card_product_names"] = [str(card["product_name"])
+                        for card in payload.get("product_cards") or []
+                        if isinstance(card, dict) and card.get("product_name")]
             history.append(turn)
     scopes: list[dict[str, Any]] = []
     for group in groups[-2:]:

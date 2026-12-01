@@ -15,7 +15,7 @@ from urllib.request import Request, urlopen
 
 from pymongo import MongoClient, DESCENDING
 
-from .chat_inputs import normalize_chat_input
+from .chat_inputs import card_references, normalize_chat_input
 
 
 _clients: dict[str, MongoClient] = {}
@@ -357,7 +357,7 @@ def _expand_bundle(event: Any, media: list[dict[str, str]], conversation_id: str
     all_media = [*media, *(image for _, payload in children for image in payload["media"])]
     deduped = list({image["url"]: image for image in all_media}.values())[:10]
     return replace(event, text=text, item_ids=tuple(item_ids[:10]),
-                   children=tuple(child for child, _ in children)), deduped
+                   children=(*event.children, *(child for child, _ in children))), deduped
 
 
 def product_identities_by_ids(item_ids: list[str], shop_name: str) -> dict[str, dict[str, str]]:
@@ -513,19 +513,7 @@ def list_messages(conversation_id: str, shop_id: str, platform: str,
     has_more = len(rows) > min(limit, 100)
     if has_more:
         rows = rows[-min(limit, 100):]
-    item_ids = []
-    for row in rows:
-        event, media = _message_event(row.get("raw_payload"), str(row.get("text") or ""))
-        event, _ = _expand_bundle(event, media["media"], conversation_id, shop_id, platform)
-        item_ids.extend(event.item_ids)
-    legacy_name = str(conversation.get("legacy_shop_name") or "")
     products = {}
-    if platform.casefold() == "shopee" and item_ids:
-        try:
-            if shop_alias_is_unique(platform, shop_id, legacy_name):
-                products = product_identities_by_ids(item_ids, legacy_name)
-        except Exception as exc:
-            logger.warning("ticket_card_lookup_failed type=%s", type(exc).__name__)
     shadows = _shadow_rows(conversation_id, shop_id, platform,
                            [str(row.get("message_id") or "") for row in rows if row.get("role") == "user"],
                            limit=500)
@@ -578,17 +566,6 @@ def history_for_conversation(conversation_id: str, shop_id: str, platform: str,
     rows = _message_rows(conversation_id, shop_id, platform, before=before, limit=250)
     user_rows = [row for row in rows if row.get("role") == "user" or row.get("direction") == "in"]
     ids = [str(row.get("message_id") or "") for row in user_rows]
-    products_by_id = {}
-    if platform.casefold() == "shopee":
-        try:
-            item_ids = []
-            for row in user_rows:
-                event, media = _message_event(row.get("raw_payload"), str(row.get("text") or ""))
-                event, _ = _expand_bundle(event, media["media"], conversation_id, shop_id, platform)
-                item_ids.extend(event.item_ids)
-            products_by_id = product_identities_by_ids(item_ids, shop_name) if shop_alias_is_unique(platform, shop_id, shop_name) else {}
-        except Exception as exc:
-            logger.warning("ticket_history_card_lookup_failed type=%s", type(exc).__name__)
     shadows = _shadow_rows(conversation_id, shop_id, platform, ids, limit=500)
     shadow_by_id: dict[str, dict[str, Any]] = {}
     for shadow in shadows:
@@ -610,16 +587,17 @@ def history_for_conversation(conversation_id: str, shop_id: str, platform: str,
             event, media = _message_event(row.get("raw_payload"), str(row.get("text") or ""))
             event, media["media"] = _expand_bundle(event, media["media"], conversation_id, shop_id, platform)
             item_ids = list(event.item_ids)
-            cards = [products_by_id[item_id] for item_id in item_ids if item_id in products_by_id]
+            cards = [{"item_id": item_id, "name": name} for item_id, name in card_references(event)]
             user_content = str(event.text or event.metadata.get("notification_text") or row.get("text") or "").strip()
             if event.message_type == "order" and event.order_sn and not user_content:
                 user_content = f"[การ์ดคำสั่งซื้อ เลข {event.order_sn}]"
             group_inputs.append({"role": "user", "content": user_content,
                                  "created_at": _dt(row.get("created_timestamp")), "message_id": str(row.get("message_id") or ""),
-                                 "product_name": cards[0]["name"] if len(cards) == 1 else None,
-                                 "product_names": [card["name"] for card in cards],
-                                 "card_title": cards[0]["name"] if len(cards) == 1 else None,
-                                 "card_product_names": [card["name"] for card in cards],
+                                 "order_sn": event.order_sn if event.message_type == "order" else None,
+                                 "product_name": cards[0]["name"] if len(cards) == 1 and cards[0]["name"] else None,
+                                 "product_names": [card["name"] for card in cards if card["name"]],
+                                 "card_title": cards[0]["name"] if len(cards) == 1 and cards[0]["name"] else None,
+                                 "card_product_names": [card["name"] for card in cards if card["name"]],
                                  "card_item_ids": item_ids,
                                  "card_context": cards,
                                  "vision_descriptions": [str(shadow_by_id.get(str(row.get("message_id") or ""), {}).get("bot_image_desc") or "").strip()]
@@ -669,6 +647,7 @@ def history_for_conversation(conversation_id: str, shop_id: str, platform: str,
             "product_names": product_names[:10],
             "card_product_names": product_names[:10],
             "card_item_ids": card_item_ids[:10], "card_context": card_context[:10],
+            "order_sn": next((item["order_sn"] for item in reversed(user_rows) if item.get("order_sn")), None),
             "vision_descriptions": [text for item in user_rows for text in item.get("vision_descriptions", []) if text]}
         if len(user_rows) == 1 and user_rows[0].get("card_title"):
             user_turn["card_title"] = user_rows[0]["card_title"]
@@ -691,12 +670,15 @@ def _status_label(status: Any) -> str:
     value = str(status or "").upper()
     return {"UNPAID": "รอชำระเงิน", "READY_TO_SHIP": "รอจัดส่ง", "PROCESSED": "กำลังเตรียมสินค้า",
             "SHIPPED": "จัดส่งแล้ว", "TO_CONFIRM_RECEIVE": "รอรับสินค้า", "COMPLETED": "จัดส่งสำเร็จ",
-            "IN_CANCEL": "กำลังดำเนินการยกเลิก", "CANCELLED": "ยกเลิกแล้ว", "TO_RETURN": "อยู่ระหว่างคืนสินค้า"}.get(value, value or "ไม่ระบุ")
+            "IN_CANCEL": "กำลังดำเนินการยกเลิก", "CANCELLED": "ยกเลิกแล้ว", "TO_RETURN": "อยู่ระหว่างคืนสินค้า",
+            "LOGISTICS_NOT_START": "ยังไม่เริ่มจัดส่ง", "LOGISTICS_PICKUP_DONE": "ขนส่งเข้ารับพัสดุแล้ว",
+            "LOGISTICS_DELIVERY_DONE": "จัดส่งสำเร็จ", "LOGISTICS_DELIVERY_FAILED": "นำส่งไม่สำเร็จ",
+            "LOGISTICS_REQUEST_CANCELED": "ยกเลิกคำขอจัดส่ง"}.get(value, value or "ไม่ระบุ")
 
 
 def _tracking_numbers(doc: dict[str, Any]) -> list[str]:
     found: list[str] = []
-    for package in doc.get("package_list") or []:
+    for package in [doc, *(doc.get("package_list") or [])]:
         if not isinstance(package, dict):
             continue
         for key in ("tracking_no", "tracking_number", "parcel_id", "waybill_id"):
@@ -709,10 +691,18 @@ def _tracking_numbers(doc: dict[str, Any]) -> list[str]:
 def _order_summary(doc: dict[str, Any]) -> dict[str, Any]:
     logistics = ""
     carrier = str(doc.get("shipping_carrier") or doc.get("checkout_shipping_carrier") or "")
+    method = str(doc.get("shipping_method") or doc.get("shipping_type") or doc.get("delivery_type") or "")
+    packages = []
     for package in doc.get("package_list") or []:
         if isinstance(package, dict):
             logistics = str(package.get("logistics_status") or logistics)
             carrier = carrier or str(package.get("shipping_carrier") or "")
+            method = method or str(package.get("shipping_method") or package.get("shipping_type") or "")
+            packages.append({"tracking_number": next((str(package.get(key)).strip()
+                for key in ("tracking_no", "tracking_number", "parcel_id", "waybill_id")
+                if package.get(key)), ""),
+                "logistics_status": _status_label(package.get("logistics_status")),
+                "shipping_carrier": str(package.get("shipping_carrier") or carrier)})
     items = []
     for item in doc.get("item_list") or []:
         if not isinstance(item, dict):
@@ -721,11 +711,24 @@ def _order_summary(doc: dict[str, Any]) -> dict[str, Any]:
                       "quantity": int(item.get("model_quantity_purchased") or 1),
                       "item_id": str(item.get("item_id") or "").removesuffix(".0"),
                       "model_id": str(item.get("model_id") or "").removesuffix(".0")})
+    delivered_events = [_dt(event.get("update_time")) for event in doc.get("tracking_info") or []
+                        if isinstance(event, dict) and event.get("logistics_status") == "DELIVERED"]
+    delivered = {value for value in delivered_events if value}
+    # Order-level events do not identify the item or package in a split shipment.
+    delivery_date = next(iter(delivered)) if len(packages) <= 1 and len(delivered) == 1 else None
+    pickup = _dt(doc.get("pickup_done_time"))
+    if delivery_date and pickup and delivery_date < pickup:
+        delivery_date = None
     return {"order_sn": str(doc.get("order_sn") or ""), "order_status": _status_label(doc.get("order_status")),
             "order_status_raw": str(doc.get("order_status") or ""), "logistics_status": _status_label(logistics),
             "logistics_status_raw": logistics, "shipping_carrier": carrier,
-            "tracking_numbers": _tracking_numbers(doc), "items": items,
-            "create_time": _iso(doc.get("create_time")), "update_time": _iso(doc.get("update_time") or doc.get("update_time_unix"))}
+            "shipping_method": method,
+            "tracking_numbers": _tracking_numbers(doc), "packages": packages, "items": items,
+            "create_time": _iso(doc.get("create_time")),
+            "update_time": _iso(doc.get("update_time") or doc.get("update_time_unix")),
+            "ship_by_at": _iso(doc.get("ship_by_date")),
+            "pickup_at": _iso(doc.get("pickup_done_time")),
+            "delivered_at": _iso(delivery_date)}
 
 
 def list_customer_orders(customer_id: str, shop_name: str, limit: int = 10) -> list[dict[str, Any]]:
@@ -733,8 +736,11 @@ def list_customer_orders(customer_id: str, shop_name: str, limit: int = 10) -> l
         return []
     query = {"buyer_user_id": {"$in": _customer_ids(customer_id)}, "shopname": shop_name.strip()}
     projection = {"_id": 0, "order_sn": 1, "buyer_user_id": 1, "shopname": 1, "order_status": 1,
-        "package_list": 1, "shipping_carrier": 1, "checkout_shipping_carrier": 1, "item_list": 1,
-        "create_time": 1, "update_time": 1, "update_time_unix": 1}
+        "package_list": 1, "shipping_carrier": 1, "checkout_shipping_carrier": 1,
+        "shipping_method": 1, "shipping_type": 1, "delivery_type": 1, "item_list": 1,
+        "create_time": 1, "update_time": 1, "update_time_unix": 1,
+        "pickup_done_time": 1, "ship_by_date": 1, "tracking_no": 1,
+        "tracking_info.logistics_status": 1, "tracking_info.update_time": 1}
     docs = (_orders_collection().find(query, projection).sort("create_time", DESCENDING)
             .limit(min(max(limit, 1), 20)).max_time_ms(5000))
     return [_order_summary(doc) for doc in docs]
@@ -746,8 +752,11 @@ def find_customer_order(customer_id: str, shop_name: str, order_sn: str = "") ->
     query: dict[str, Any] = {"buyer_user_id": {"$in": _customer_ids(customer_id)},
                              "shopname": shop_name.strip()}
     projection = {"_id": 0, "order_sn": 1, "order_status": 1, "package_list": 1,
-                  "shipping_carrier": 1, "checkout_shipping_carrier": 1, "item_list": {"$slice": 10},
-                  "create_time": 1, "update_time": 1, "update_time_unix": 1}
+                  "shipping_carrier": 1, "checkout_shipping_carrier": 1,
+                  "shipping_method": 1, "shipping_type": 1, "delivery_type": 1, "item_list": {"$slice": 10},
+                  "create_time": 1, "update_time": 1, "update_time_unix": 1,
+        "pickup_done_time": 1, "ship_by_date": 1, "tracking_no": 1,
+        "tracking_info.logistics_status": 1, "tracking_info.update_time": 1}
     if order_sn:
         query["order_sn"] = order_sn
         doc = _orders_collection().find_one(query, projection, max_time_ms=5000)
@@ -755,13 +764,3 @@ def find_customer_order(customer_id: str, shop_name: str, order_sn: str = "") ->
     docs = list(_orders_collection().find(query, projection).sort("create_time", DESCENDING)
                 .limit(1).max_time_ms(5000))
     return _order_summary(docs[0]) if docs else None
-
-
-def get_customer_summary(customer_id: str, platform: str = "shopee") -> dict[str, Any] | None:
-    if not customer_id:
-        return None
-    name = os.getenv("LEGACY_CUSTOMERS_COLLECTION", os.getenv("ADMIN_MONGO_COLLECTION_CUSTOMERS", "customers_shp"))
-    return _collection(_admin_db(), "LEGACY_CUSTOMERS_COLLECTION", name).find_one(
-        {"customer_id": customer_id, "platform": platform},
-        {"_id": 0, "customer_id": 1, "platform": 1, "conversations": 1,
-         "shops": 1, "last_active_at": 1, "created_at": 1})

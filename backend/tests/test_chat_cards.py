@@ -115,18 +115,15 @@ class CardChatFlowTests(unittest.TestCase):
         request = main.ChatRequest(
             session_id=session_id,
             question="จอกี่นิ้ว",
-            event={"type": "item", "item_id": "123456789", "text": "จอกี่นิ้ว"},
+            event={"type": "item", "item_id": "123456789", "item_name": "Black Shark GS3", "text": "จอกี่นิ้ว"},
         )
         with patch.object(main, "store", fake_store), patch.object(main, "_shop_context", return_value=(scope, scoped_knowledge)), \
-             patch.object(main, "ProductChatEngine", ScopedEngine), patch.object(main, "lookup_shopee_item", return_value=listing) as lookup:
+             patch.object(main, "ProductChatEngine", ScopedEngine):
             main.chat(request, chat_guest="g" * 40)
 
         self.assertEqual(len(engines), 1)
         self.assertEqual([row["name"] for row in engines[0].store.knowledge()["products"]], ["Black Shark GS3"])
         self.assertEqual(fake_store.global_knowledge_calls, 0)
-        self.assertEqual(lookup.call_args.kwargs, {
-            "platform": "shopee", "shop_id": "1191420560", "shop_name": "Black Shark Thailand"
-        })
 
     def test_replaying_a_completed_turn_returns_saved_answer_without_saving_twice(self):
         session_id = "11111111-1111-4111-8111-111111111111"
@@ -198,15 +195,14 @@ class CardChatFlowTests(unittest.TestCase):
             event={"type": "item", "item_id": "123456789", "text": "ใส่ว่ายน้ำได้ไหม"},
         )
         with patch.object(main, "store", fake_store), patch.object(main, "_shop_context", return_value=(scope, fake_store.knowledge())), \
-             patch.object(main, "ProductChatEngine", return_value=engine_spy), \
-             patch.object(main, "lookup_shopee_item", return_value=listing):
+             patch.object(main, "ProductChatEngine", return_value=engine_spy):
             reply = main.chat(request, chat_guest="g" * 40)
 
         self.assertEqual(engine_spy.call[1]["product_name"], "Black Shark GS3")
         self.assertEqual(engine_spy.call[1]["card_context"], [{"item_id": "123456789",
             "name": "Black Shark GS3", "product_name": "Black Shark GS3"}])
         self.assertEqual(reply["product_cards"][0]["product_name"], "Black Shark GS3")
-        self.assertEqual(reply["source_type"], "shopee_exact_item")
+        self.assertEqual(reply["source_type"], "supabase_catalog")
         saved_messages = [payload for action, payload in fake_store.saved if action == "save_message"]
         self.assertEqual(len(saved_messages), 2)
         self.assertEqual(saved_messages[0]["payload"]["product_cards"][0]["product_name"], "Black Shark GS3")
@@ -249,8 +245,8 @@ class CardChatFlowTests(unittest.TestCase):
         self.assertEqual(engine_spy.call[1]["history"][0]["product_scope"]["product_names"],
                          ["Black Shark GS3", "Black Shark GS3 Ultra"])
 
-    def test_public_chat_does_not_read_mongo_for_stock_or_product_questions(self):
-        listing = {"item_id": "123456789", "name": "Black Shark GS3", "description": "", "image_url": ""}
+    def test_public_chat_reads_mongo_card_identity_but_not_stock(self):
+        listing = {"item_id": "123456789", "item_name": "Black Shark GS3"}
         products = [{"name": "Black Shark GS3", "description": "ประเภทสินค้า: smart watch", "source": {}}]
         scope = {"platform": "shopee", "shop_id": "1191420560", "shop_name": "Black Shark Thailand",
                  "files": ["kb.xlsx"]}
@@ -281,21 +277,24 @@ class CardChatFlowTests(unittest.TestCase):
         request = main.ChatRequest(
             session_id="11111111-1111-4111-8111-111111111111",
             question="สีเงินมีของไหม",
-            event={"type": "item", "item_id": "123456789", "text": "สีเงินมีของไหม"},
+            event={"type": "item", "item_id": "123456789", "item_name": "Black Shark GS3", "text": "สีเงินมีของไหม"},
         )
         scope = {"platform": "shopee", "shop_id": "1191420560", "shop_name": "Black Shark Thailand", "files": ["kb.xlsx"]}
         with patch.object(main, "store", fake_store), patch.object(main, "_shop_context", return_value=(scope, scoped_knowledge)), \
              patch.object(main, "ProductChatEngine", return_value=engine_spy), \
-             patch.object(main, "lookup_shopee_item", return_value=listing), \
              patch.object(main.legacy_data, "resolve_legacy_shop_name", return_value="BlackShark"), \
              patch.object(main.legacy_data, "_products_collection") as products_collection:
+            products_collection.return_value.find.return_value.limit.return_value = [listing]
             main.chat(request, chat_guest="g" * 40)
             self.assertTrue(callable(engine_spy.call["commerce_lookup"]))
             resolved = engine_spy.call["commerce_lookup"](
                 "stock_availability", ["Black Shark GS3"], [{"item_id": "123456789"}])
 
         self.assertEqual(resolved, {"unavailable": True})
-        products_collection.assert_not_called()
+        products_collection.assert_called_once()
+        query, projection = products_collection.return_value.find.call_args.args
+        self.assertEqual(query["shopname"], "BlackShark")
+        self.assertEqual(projection, {"_id": 0, "item_id": 1, "item_name": 1, "name": 1})
 
 
 if __name__ == "__main__":

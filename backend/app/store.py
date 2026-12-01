@@ -54,7 +54,7 @@ class SupabaseStore:
     def knowledge(self) -> dict[str, Any]:
         if self._cache and time.monotonic() - self._cache[0] < 60:
             return self._cache[1]
-        products = self._request("bot_products?select=name,description,source,category,item_ids&order=source_index.asc")
+        products = self._request("bot_products?select=name,description,source,category,brand,brand_source,item_ids&order=source_index.asc")
         faqs = self._request("bot_faqs?select=model_name,question,answer,source&order=source_index.asc&limit=1000")
         if not products or not faqs:
             raise RuntimeError("Supabase knowledge is empty")
@@ -129,7 +129,7 @@ class SupabaseStore:
         for file_name in scope["files"]:
             file_filter = "source->>file=eq." + urllib.parse.quote(file_name, safe="")
             for table, columns, target in (
-                ("bot_products", "name,description,source,category,item_ids", products),
+                ("bot_products", "name,description,source,category,brand,brand_source,item_ids", products),
                 ("bot_faqs", "model_name,question,answer,source", faqs),
             ):
                 offset = 0
@@ -162,6 +162,20 @@ class SupabaseStore:
                     "support_models": sorted({str(item["model_name"]) for item in faqs if item.get("model_name")})}
         self._shop_knowledge_cache[key] = (time.monotonic(), data)
         return scope, data
+
+    def shipping_policy(self, platform: str) -> dict[str, Any] | None:
+        code = urllib.parse.quote(platform.strip().casefold(), safe="")
+        platforms = self._request(f"platforms?select=p_id,code&code=eq.{code}&limit=1")
+        if not platforms:
+            return None
+        p_id = platforms[0]["p_id"]
+        policies = self._request(
+            f"platform_shipping_policies?select=*&p_id=eq.{p_id}&limit=1")
+        if not policies:
+            return None
+        methods = self._request(
+            f"platform_shipping_methods?select=*&p_id=eq.{p_id}&order=display_order.asc")
+        return {"platform": platforms[0]["code"], "policy": policies[0], "methods": methods}
 
     def key_action(self, action: str, **kwargs: Any) -> Any:
         if not self.token:

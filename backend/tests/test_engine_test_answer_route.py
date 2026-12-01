@@ -51,6 +51,7 @@ class EngineTestAnswerRouteTests(unittest.TestCase):
             "history": [{"role": "assistant", "content": "ก่อนหน้านี้คุยเรื่อง GS3"}],
             "images": ["https://cf.shopee.co.th/photo.jpg"],
             "item_ids": ["56067346193"],
+            "item_names": ["BLACK SHARK GS3"],
         }
 
         with patch.dict(os.environ, {"LEGACY_ENGINE_TOKEN": token}), \

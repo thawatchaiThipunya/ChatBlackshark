@@ -155,3 +155,48 @@ def match_catalog_product(listing_name: str, products: list[dict[str, Any]],
             return winners[0]
 
     return None
+
+
+def match_catalog_products(listing_name: str, products: list[dict[str, Any]],
+                           item_id: str | int | None = None) -> list[str]:
+    """Return all shop KB models represented by one marketplace listing."""
+    listing_words = _model_words(listing_name)
+    title_matches: list[tuple[int, int, str]] = []
+    for product in products:
+        name = str(product.get("name") or "")
+        aliases = _aliases(product)
+        name_words = _model_words(name)
+        if name_words and len(name_words[-1]) >= 4 and re.search(r"[a-z]", name_words[-1]) and re.search(r"\d", name_words[-1]):
+            aliases = [*aliases, (name_words[-1],)]
+        for alias in aliases:
+            for index in range(len(listing_words) - len(alias) + 1):
+                if listing_words[index:index + len(alias)] == alias:
+                    title_matches.append((index, index + len(alias), name))
+    occupied: set[int] = set()
+    title_names: list[str] = []
+    for start, end, name in sorted(title_matches, key=lambda row: (row[1] - row[0]), reverse=True):
+        if name and not any(index in occupied for index in range(start, end)):
+            title_names.append(name)
+            occupied.update(range(start, end))
+    if len(title_names) > 1 and _is_composite_listing(listing_name, products):
+        return title_names[:10]
+    if item_id is not None:
+        requested = str(item_id).strip()
+        names = list(dict.fromkeys(
+            str(product.get("name") or "") for product in products
+            if requested and any(str(value).strip() == requested for value in
+                                 (product.get("item_ids") if isinstance(product.get("item_ids"), (list, tuple, set))
+                                  else [product.get("item_ids")]) if value is not None)
+            and product.get("name")))
+        if title_names:
+            matched = match_catalog_product(listing_name, products, item_id=item_id)
+            return [matched] if matched else []
+        if len(names) > 1:
+            return names[:10] if not listing_words else []
+        if len(names) == 1:
+            exact = match_catalog_product(listing_name, products, item_id=item_id)
+            if exact:
+                return list(dict.fromkeys([exact, *title_names]))[:10]
+            return title_names[:10] if len(title_names) > 1 else []
+    matched = match_catalog_product(listing_name, products)
+    return [matched] if matched else []

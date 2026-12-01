@@ -124,7 +124,7 @@ class LegacyDataScopeTests(unittest.TestCase):
     def test_history_preserves_card_item_id_for_kb_identity_resolution(self):
         row = {"message_id": "card-1", "role": "user", "direction": "in", "text": "จอกี่นิ้ว",
                "raw_payload": {"data": {"content": {"message_type": "item",
-                   "content": {"item_id": "123456789"}}}}}
+                   "content": {"item_id": "123456789", "item_name": "(NewArrival) Official product listing"}}}}}
         listing = {"item_id": "123456789", "name": "(NewArrival) Official product listing"}
         with patch.object(legacy_data, "_message_rows", return_value=[row]), \
              patch.object(legacy_data, "_shadow_rows", return_value=[]), \
