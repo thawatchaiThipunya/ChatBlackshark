@@ -35,6 +35,19 @@ class ChatInputTests(unittest.TestCase):
 
         self.assertEqual(event.order_sn, "240101ABCD1234")
 
+    def test_normalizes_thai_order_card_placeholder_without_turning_it_into_a_question(self):
+        event = normalize_chat_input({"data": {"content": {
+            "message_type": "order",
+            "content": {"order_sn": "260101ABCD1234", "text": "[ออเดอร์]"},
+        }}})
+        text_only = normalize_chat_input(None, "[ออเดอร์]")
+
+        self.assertEqual(event.message_type, "order")
+        self.assertEqual(event.text, "")
+        self.assertEqual(event.order_sn, "260101ABCD1234")
+        self.assertEqual(text_only.message_type, "order")
+        self.assertEqual(text_only.text, "")
+
     def test_normalizes_shopee_envelope_for_variation_and_order_cards(self):
         variation = normalize_chat_input({"data": {"content": {
             "message_type": "variation_card",

@@ -24,6 +24,7 @@ KNOWN = {"text", "image", "image_with_text", "video", "sticker", "item", "variat
 PLACEHOLDERS = {"[image]", "[picture]", "[รูปภาพ]", "[video]", "[วิดีโอ]", "[วิดิโอ]",
                 "[sticker]", "[สติกเกอร์]", "[product]", "[item]", "[item_card]",
                 "[variation_card]", "[bundle_message]", "[order]", "[คำสั่งซื้อ]",
+                "[ออเดอร์]",
                 "[notification]", "[แจ้งเตือน]", "[faq_liveagent]", "[faq_liveagents]",
                 "[rating_card]", "[การ์ดคะแนน]", "[image_with_text]", "[bundle_deal]",
                 "[itemid]", "[สินค้า]"}
@@ -35,6 +36,7 @@ PLACEHOLDER_TYPES = {
     "[item_card]": "item", "[itemid]": "item", "[สินค้า]": "item",
     "[variation_card]": "variation_card", "[bundle_message]": "bundle_message",
     "[bundle_deal]": "bundle_message", "[order]": "order", "[คำสั่งซื้อ]": "order",
+    "[ออเดอร์]": "order",
     "[notification]": "notification", "[แจ้งเตือน]": "notification",
     "[faq_liveagent]": "faq_liveagent", "[faq_liveagents]": "faq_liveagent",
     "[rating_card]": "rating_card", "[การ์ดคะแนน]": "rating_card",
