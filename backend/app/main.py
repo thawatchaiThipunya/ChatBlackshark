@@ -773,8 +773,11 @@ def _answer_legacy_message(request: TicketAnswerRequest) -> dict[str, Any]:
         logger.warning("ticket_context_read_failed type=%s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="legacy_context_unavailable")
 
+    unresolved_card_reason = None
     if unresolved_cards and not listings:
-        reason = "item_id_not_found" if missing_item_ids else "card_not_in_shop_kb"
+        unresolved_card_reason = "item_id_not_found" if missing_item_ids else "card_not_in_shop_kb"
+    if unresolved_card_reason and (not event.text or plain_ids):
+        reason = unresolved_card_reason
         return _finalize_handoff_reply({"status": "handoff_required", "bot_status": "handoff_mock",
                 "intent": "product_info", "reason": reason,
                 "answer": "ผมยังยืนยันสินค้าจากรายการของร้านนี้ไม่ได้ครับ ขอให้เจ้าหน้าที่ช่วยตรวจสอบก่อน",
@@ -792,7 +795,7 @@ def _answer_legacy_message(request: TicketAnswerRequest) -> dict[str, Any]:
 
     def commerce_lookup(intent: str, product_names: list[str], card_context: list[dict[str, Any]],
                         product_mentions: list[str] | None = None) -> dict[str, Any]:
-        if intent in {"order_status", "shipping_policy", "order_card", "warranty_claim", "external_purchase"}:
+        if intent in {"order_status", "shipping_policy", "order_card", "external_purchase"}:
             order_sn = event.order_sn or _extract_order_number(question)
             if not order_sn:
                 for turn in reversed(history):
@@ -802,7 +805,7 @@ def _answer_legacy_message(request: TicketAnswerRequest) -> dict[str, Any]:
                             order_sn = _extract_order_number(str(turn.get("content") or ""))
                         if order_sn:
                             break
-            if intent in {"order_card", "warranty_claim", "external_purchase"} and not order_sn:
+            if intent in {"order_card", "external_purchase"} and not order_sn:
                 return {"order_reference": ""}
             if intent == "shipping_policy" and not order_sn:
                 return {}
@@ -829,8 +832,9 @@ def _answer_legacy_message(request: TicketAnswerRequest) -> dict[str, Any]:
     event_options = {}
     if unresolved_cards:
         event_options["partial_card"] = True
-    if event.message_type == "order" and not event.text:
-        event_options["order_reference"] = event.order_sn
+    event_options["order_reference"] = event.order_sn or _extract_order_number(event.text or "") or None
+    if unresolved_card_reason:
+        event_options["unresolved_card_reason"] = unresolved_card_reason
     try:
         reply = shop_engine.answer(question, history=history,
             product_name=listings[0].get("product_name") if len(listings) == 1 else None,
@@ -1005,7 +1009,8 @@ def legacy_engine_test_answer(request: LegacyEngineTestAnswerRequest,
     catalog = knowledge.get("products", [])
     kb_card_rows, unmatched_ids = _resolve_shop_cards(
         scope, "", request.item_ids, request.item_names, catalog)
-    if unmatched_ids and not kb_card_rows:
+    unresolved_card_reason = "card_not_in_shop_kb" if unmatched_ids and not kb_card_rows else None
+    if unresolved_card_reason and not customer_question:
         return _finalize_handoff_reply({"status": "handoff_required", "bot_status": "handoff_mock",
             "intent": "product_info", "reason": "card_not_in_shop_kb",
             "answer": "ผมยังยืนยันข้อมูลสินค้าจากรายการที่ส่งมาใน KB ของร้านนี้ไม่ได้ครับ ขอให้เจ้าหน้าที่ช่วยตรวจสอบก่อน",
@@ -1014,15 +1019,14 @@ def legacy_engine_test_answer(request: LegacyEngineTestAnswerRequest,
 
     def commerce_lookup(intent: str, product_names: list[str], card_context: list[dict[str, Any]],
                         product_mentions: list[str] | None = None) -> dict[str, Any]:
-        if intent == "warranty_claim":
-            explicit_order = (request.order_sn or "").strip().upper()
-            if not re.fullmatch(r"[A-Z0-9-]{8,24}", explicit_order) or not any(c.isdigit() for c in explicit_order):
-                explicit_order = ""
-            return {"verification_deferred": True,
-                    "order_reference": explicit_order or _extract_order_number(customer_question)}
         if intent in {"order_status", "stock_availability", "external_purchase"}:
             return {"unavailable": True}
         return {}
+
+    explicit_order = (request.order_sn or "").strip().upper()
+    if not re.fullmatch(r"[A-Z0-9-]{8,24}", explicit_order) or not any(c.isdigit() for c in explicit_order):
+        explicit_order = ""
+    order_reference = explicit_order or _extract_order_number(customer_question) or None
 
     try:
         scoped_store = _ShopKnowledgeStore(
@@ -1034,8 +1038,8 @@ def legacy_engine_test_answer(request: LegacyEngineTestAnswerRequest,
             question, history=history, product_name=kb_card_rows[0]["product_name"] if len(kb_card_rows) == 1 else None,
             card_context=kb_card_rows, vision_evidence=vision_descriptions,
             commerce_lookup=commerce_lookup, store_label=str(scope.get("shop_name") or "ร้านนี้"),
-            **({"intent_hint": "card_followup"} if card_only else {}),
-            **({"partial_card": True} if unmatched_ids else {}),
+            intent_hint="card_followup" if card_only else None, partial_card=bool(unmatched_ids),
+            order_reference=order_reference, unresolved_card_reason=unresolved_card_reason,
         )
     except Exception as exc:
         logger.warning("engine_test_answer_failed type=%s", type(exc).__name__)
@@ -1052,6 +1056,7 @@ def legacy_engine_test_answer(request: LegacyEngineTestAnswerRequest,
         "handoff_reason": (reply.get("handoff_reason") or reply.get("reason")) if handoff_required else None,
         "image_description": "\n".join(value for value in vision_descriptions if value),
         "image_descriptions": vision_descriptions,
+        **({"unresolved_item_ids": unmatched_ids} if unresolved_card_reason else {}),
         "image_desc": "\n".join(value for value in vision_descriptions if value)})
 
 

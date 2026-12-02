@@ -107,35 +107,23 @@ def test_partial_card_answer_uses_only_verified_product_and_reports_gap():
     assert "รายการอื่น" in reply["answer"]
 
 
-def test_claim_distinguishes_expired_active_and_unknown_delivery_date():
-    from datetime import datetime, timedelta, timezone
-
-    class WarrantyAnswerer(PlannedAnswerer):
-        def _call(self, prompt, **kwargs):
-            assert "ประกัน 12 เดือน" in prompt
-            return '{"quote":"ประกัน 12 เดือน"}', "llm_grounded"
-
-    engine = ProductChatEngine(store=Store([{"name": "Model One", "description": "ประกัน 12 เดือน"}]),
-                               answerer=WarrantyAnswerer("warranty_claim"))
-    today = datetime.now(timezone.utc)
-    for date_value, expected in [
-        (today - timedelta(days=20), "warranty_claim_in_period"),
-        (today - timedelta(days=500), "warranty_claim_expired"),
-        (None, "warranty_delivery_date_unverified"),
-    ]:
-        data = {"orders": [{"order_sn": "ORDER-123", "items": [{"name": "Model One"}],
-                            "delivered_at": date_value.isoformat() if date_value else None}]}
-        reply = engine.answer("อยากเคลม ORDER-123", commerce_lookup=lambda *_args: data)
-        assert reply["handoff_reason"] == expected
-
-
-def test_claim_without_order_hands_off_for_intake():
-    engine = ProductChatEngine(store=Store([]), answerer=PlannedAnswerer("warranty_claim"))
-    reply = main._finalize_handoff_reply(engine.answer("สินค้ามีปัญหา ขอเคลมครับ",
-        commerce_lookup=lambda *_args: {"order_reference": ""}))
+@pytest.mark.parametrize(("intent", "message", "reason"), [
+    ("warranty_claim", "ทัชไม่ได้ ขอเคลมครับ", "warranty_claim_requested"),
+    ("product_damage", "จอแตก ขอส่งเคลมครับ", "product_damage_reported"),
+    ("severe_product_damage", "หัวชาร์จช็อตแล้วไหม้ครับ", "severe_product_damage"),
+    ("repair", "ขอส่งตรวจซ่อมครับ", "repair_requested"),
+    ("tax_invoice_request", "ออกใบกำกับภาษีได้ไหมครับ", "tax_invoice_requested"),
+])
+@pytest.mark.parametrize("order_reference", [None, "261202QATEST42"])
+def test_after_sales_handoff_does_not_look_up_an_order(intent, message, reason, order_reference):
+    lookup = Mock(side_effect=AssertionError("handoff intake must not query an order"))
+    engine = ProductChatEngine(store=Store([]), answerer=PlannedAnswerer(intent))
+    reply = main._finalize_handoff_reply(engine.answer(
+        message, commerce_lookup=lookup, order_reference=order_reference))
     assert reply["handoff_required"] is True
-    assert reply["handoff_reason"] == "warranty_claim_requested"
-    assert reply["order_reference"] is None
+    assert reply["handoff_reason"] == reason
+    assert reply.get("order_reference") == order_reference
+    lookup.assert_not_called()
 
 
 def test_missing_order_after_external_purchase_is_distinct_from_database_failure():
@@ -223,14 +211,6 @@ def test_bundle_keeps_product_id_and_title_together_when_a_child_has_no_title():
         {"message_type": "item", "item_name": "Model Three"},
     ]})
     assert card_references(event) == [("111", ""), ("222", "Model Two"), ("", "Model Three")]
-
-
-def test_warranty_extraction_does_not_accept_an_unrelated_quoted_duration():
-    from backend.app.engine_v2 import _verified_warranty_duration
-
-    answerer = PlannedAnswerer("warranty_claim")
-    with patch.object(answerer, "_call", return_value=('{"quote":"7 วัน"}', "llm_grounded")):
-        assert _verified_warranty_duration(answerer, "Model One", "แบตใช้งาน 7 วัน ประกัน 12 เดือน") is None
 
 
 def test_payload_title_with_unowned_id_cannot_authorize_product_identity():

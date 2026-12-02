@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from backend.app import main
 from backend.app.chat_inputs import normalize_chat_input
+from backend.tests.test_engine_policy_flow import Answerer
 
 
 class KBOnlyProductSourceTests(unittest.TestCase):
@@ -73,18 +74,25 @@ class KBOnlyProductSourceTests(unittest.TestCase):
         ])
 
     def test_card_with_no_exact_kb_match_uses_existing_handoff_response_shape(self):
-        engine = CapturingEngine
-        engine.called = False
-        body = self.run_test_answer({"question": "รุ่นนี้มีอะไรเด่น", "platform": "shopee", "shop_id": "111",
-                                     "item_ids": ["456"]},
-                                    card_map={"456": {"item_id": "456", "name": "Acme Special Edition"}},
-                                    engine_type=engine)
+        with patch("backend.app.engine_v2.GeminiAnswerer", return_value=Answerer("product_info")):
+            body = self.run_test_answer({"question": "รุ่นนี้มีอะไรเด่น", "platform": "shopee", "shop_id": "111",
+                                         "item_ids": ["456"]},
+                                        card_map={"456": {"item_id": "456", "name": "Acme Special Edition"}},
+                                        engine_type=main.ProductChatEngine)
         self.assertEqual(body["status"], "handoff_required")
         self.assertTrue(body["handoff_required"])
         self.assertEqual(body["handoff_reason"], "card_not_in_shop_kb")
         self.assertIn("KB", body["handoff_explanation"])
         self.assertEqual(body["unresolved_item_ids"], ["456"])
-        self.assertFalse(engine.called)
+
+    def test_unmatched_card_does_not_mask_an_urgent_incident(self):
+        with patch("backend.app.engine_v2.GeminiAnswerer", return_value=Answerer("severe_product_damage")):
+            body = self.run_test_answer({"question": "[สินค้า: 456] หัวชาร์จระเบิดครับ", "platform": "shopee",
+                                         "shop_id": "111", "item_ids": ["456"]},
+                                        engine_type=main.ProductChatEngine)
+        self.assertTrue(body["handoff_required"])
+        self.assertEqual(body["handoff_reason"], "severe_product_damage")
+        self.assertEqual(body["unresolved_item_ids"], ["456"])
 
     def test_image_description_is_passed_into_answer_engine(self):
         engine = CapturingEngine
