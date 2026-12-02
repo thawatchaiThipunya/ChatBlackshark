@@ -5,6 +5,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from backend.app import main
+from backend.tests.test_customer_service_routes import PlannedAnswerer
 
 
 class EngineTestAnswerRouteTests(unittest.TestCase):
@@ -43,6 +44,30 @@ class EngineTestAnswerRouteTests(unittest.TestCase):
         for value in ("CUKTECH AD1404U", "CUKTECH AD1404T", "รุ่นไหน"):
             self.assertIn(value, data["answer"])
         lookup.assert_called_once_with([item_id], "CukTechThailand")
+
+    def test_testchat_hands_off_claim_with_or_without_an_order_reference(self):
+        token = "t" * 40
+        scope = {"platform": "shopee", "shop_id": "111", "shop_name": "Black Shark Thailand"}
+        knowledge = {"products": [], "faqs": []}
+        with patch.dict(os.environ, {"LEGACY_ENGINE_TOKEN": token}), \
+             patch.object(main, "_shop_context", return_value=(scope, knowledge)), \
+             patch("backend.app.engine_v2.GeminiAnswerer", return_value=PlannedAnswerer("warranty_claim")), \
+             patch.object(main.legacy_data, "find_customer_order") as lookup:
+            for extra, expected_order in (
+                ({}, None),
+                ({"order_sn": "261202QATEST42"}, "261202QATEST42"),
+                ({"question": "ขอเคลมครับ 261202QATEST42"}, "261202QATEST42"),
+            ):
+                with self.subTest(extra=extra):
+                    response = self.client.post("/api/engine/test-answer", json={
+                        "platform": "shopee", "shop_id": "111", "question": "ขอเคลมครับ", **extra,
+                    }, headers={"Authorization": f"Bearer {token}"})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    reply = response.json()
+                    self.assertTrue(reply["handoff_required"])
+                    self.assertEqual(reply["handoff_reason"], "warranty_claim_requested")
+                    self.assertEqual(reply.get("order_reference"), expected_order)
+        lookup.assert_not_called()
 
     def test_test_answer_uses_shop_scope_card_and_vision_evidence(self):
         token = "t" * 40

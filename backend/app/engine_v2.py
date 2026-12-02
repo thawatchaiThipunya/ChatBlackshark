@@ -50,6 +50,7 @@ _HANDOFF_EXPLANATIONS = {
     "key_store_unavailable": "โหลดการตั้งค่า API key ไม่ได้",
     "llm_key_missing": "ยังไม่มี API key สำหรับเรียกผู้ให้บริการ AI",
     "llm_unsupported_number": "คำตอบมีตัวเลขที่ตรวจยืนยันจากข้อมูลอ้างอิงไม่ได้",
+    "warranty_claim_requested": "ลูกค้าขอเคลมสินค้าและต้องให้เจ้าหน้าที่รับเรื่องและตรวจสอบสิทธิ์",
     "warranty_claim_in_period": "ตรวจแล้วว่ายังอยู่ในประกันและต้องให้เจ้าหน้าที่ดำเนินการเคลม",
     "warranty_claim_expired": "ตรวจแล้วว่าหมดระยะประกันและต้องให้เจ้าหน้าที่ตรวจทางเลือก",
     "warranty_terms_unverified": "ยืนยันเงื่อนไข ระยะประกัน หรือสินค้าที่ใช้ตรวจประกันไม่ได้",
@@ -516,9 +517,10 @@ class GeminiAnswerer:
             "A question asking whether the shop carries a named brand or product is an availability question, not shop_listing_confirmation. "
             "Treat this as a question about the active shop catalog, not as a claim that the product is genuine, official, or authorized. "
             "requested_price is true only when the customer asks for a selling price or discount. "
-            "Use store_support for general store policies, payments, and general invoice policy questions. "
-            "Use tax_invoice_request when the customer asks the store to issue, send, or amend a tax invoice "
-            "for them, including an implied request for their purchase. "
+            "Use tax_invoice_request for all customer questions about getting a tax invoice from this shop, "
+            "including whether the shop can issue one, how to get one, and requests to issue, send, or amend one. "
+            "An order number, completed purchase, or explicit instruction to issue it is not required. "
+            "Use store_support for other general store policies and payments. "
             "Use warranty_info for coverage/duration inquiries without a claim, warranty_claim when the customer wants coverage for a damaged item, "
             "external_purchase for after-sales help when the customer explicitly bought from another seller, including an order number reply in that context, "
             "repair for requests to send an item for inspection or repair, spare_part for buying or replacing a physical spare part. "
@@ -1591,22 +1593,30 @@ class ProductChatEngine:
                 return_tracking_numbers=tracking)
         if intent in {"warranty_claim", "external_purchase"}:
             order_data = lookup_commerce(intent)
+            orders = order_data.get("orders") or []
+            reference = order_data.get("order_reference")
+            if intent == "warranty_claim" and (order_data.get("verification_deferred")
+                    or (not order_data.get("unavailable") and not orders and not reference)):
+                return service_handoff("warranty_claim_requested",
+                    "รับเรื่องเคลมสินค้าแล้วครับ เดี๋ยวให้แอดมินดูแลต่อครับ",
+                    order_reference=reference or None)
             if order_data.get("unavailable"):
                 return service_handoff("order_lookup_unavailable",
-                    "ตอนนี้ยังตรวจสอบออเดอร์ไม่ได้ครับ ขอให้แอดมินช่วยตรวจสอบต่อครับ")
-            if not order_data.get("order_reference") and not order_data.get("orders"):
+                    "ตอนนี้ยังตรวจสอบออเดอร์ไม่ได้ครับ ขอให้แอดมินช่วยตรวจสอบต่อครับ",
+                    order_reference=reference or None)
+            if not reference and not orders:
                 return finish({"status": "need_model", "intent": intent, "reason": "order_reference_required",
                                "answer": "รบกวนส่งเลขหรือการ์ดออเดอร์ของสินค้าชิ้นนี้ให้ตรวจสอบหน่อยครับ",
                                "sources": [], "session_id": session_id})
-            if not order_data.get("orders"):
+            if not orders:
                 code = "external_purchase_order_not_found" if intent == "external_purchase" else "warranty_claim_order_not_found"
                 return service_handoff(code,
-                    "ตอนนี้ยังไม่พบเลขออเดอร์นี้ในระบบของร้านครับ ขอให้แอดมินช่วยตรวจสอบต่อครับ")
+                    "ตอนนี้ยังไม่พบเลขออเดอร์นี้ในระบบของร้านครับ ขอให้แอดมินช่วยตรวจสอบต่อครับ",
+                    order_reference=reference)
             if intent == "external_purchase":
                 return finish({"status": "need_model", "intent": intent, "reason": "order_help_topic_required",
                                "answer": "พบออเดอร์นี้ในระบบของร้านครับ ต้องการให้ช่วยตรวจสอบเรื่องอะไรเพิ่มเติมครับ",
                                "sources": [], "session_id": session_id})
-            orders = order_data["orders"]
             if len(orders) != 1:
                 return finish({"status": "need_model", "intent": intent, "reason": "order_context_ambiguous",
                                "answer": "รบกวนระบุเลขออเดอร์ที่ต้องการเคลมครับ",

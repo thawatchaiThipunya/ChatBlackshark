@@ -1014,7 +1014,13 @@ def legacy_engine_test_answer(request: LegacyEngineTestAnswerRequest,
 
     def commerce_lookup(intent: str, product_names: list[str], card_context: list[dict[str, Any]],
                         product_mentions: list[str] | None = None) -> dict[str, Any]:
-        if intent in {"order_status", "stock_availability", "warranty_claim", "external_purchase"}:
+        if intent == "warranty_claim":
+            explicit_order = (request.order_sn or "").strip().upper()
+            if not re.fullmatch(r"[A-Z0-9-]{8,24}", explicit_order) or not any(c.isdigit() for c in explicit_order):
+                explicit_order = ""
+            return {"verification_deferred": True,
+                    "order_reference": explicit_order or _extract_order_number(customer_question)}
+        if intent in {"order_status", "stock_availability", "external_purchase"}:
             return {"unavailable": True}
         return {}
 

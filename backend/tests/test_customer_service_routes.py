@@ -129,6 +129,15 @@ def test_claim_distinguishes_expired_active_and_unknown_delivery_date():
         assert reply["handoff_reason"] == expected
 
 
+def test_claim_without_order_hands_off_for_intake():
+    engine = ProductChatEngine(store=Store([]), answerer=PlannedAnswerer("warranty_claim"))
+    reply = main._finalize_handoff_reply(engine.answer("สินค้ามีปัญหา ขอเคลมครับ",
+        commerce_lookup=lambda *_args: {"order_reference": ""}))
+    assert reply["handoff_required"] is True
+    assert reply["handoff_reason"] == "warranty_claim_requested"
+    assert reply["order_reference"] is None
+
+
 def test_missing_order_after_external_purchase_is_distinct_from_database_failure():
     engine = ProductChatEngine(store=Store([]), answerer=PlannedAnswerer("external_purchase"))
     for data, expected in [
