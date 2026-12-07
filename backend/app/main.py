@@ -849,7 +849,8 @@ def _answer_legacy_message(request: TicketAnswerRequest) -> dict[str, Any]:
         logger.warning("ticket_answer_failed type=%s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="answer_engine_unavailable")
     bot_status = str(reply.get("status") or "handoff_mock")
-    handoff_required = (bot_status in {"handoff_mock", "escalated", "temporarily_unavailable", "key_required"}
+    handoff_required = (reply.get("handoff_required") is True
+                        or bot_status in {"handoff_mock", "escalated", "temporarily_unavailable", "key_required"}
                         or (bot_status == "need_model" and reply.get("reason") == "vision_unavailable")
                         or reply.get("handoff_sent") is True)
     reply.update({"bot_status": bot_status, "status": "handoff_required" if handoff_required else bot_status,
@@ -1046,7 +1047,8 @@ def legacy_engine_test_answer(request: LegacyEngineTestAnswerRequest,
         raise HTTPException(status_code=503, detail="answer_engine_unavailable")
 
     bot_status = str(reply.get("status") or "handoff_mock")
-    handoff_required = (bot_status in {"handoff_mock", "escalated", "temporarily_unavailable", "key_required"}
+    handoff_required = (reply.get("handoff_required") is True
+        or bot_status in {"handoff_mock", "escalated", "temporarily_unavailable", "key_required"}
         or (bot_status == "need_model" and reply.get("reason") == "vision_unavailable")
         or reply.get("handoff_sent") is True)
     cards = reply.get("products") if isinstance(reply.get("products"), list) else []

@@ -1,3 +1,4 @@
+import json
 from unittest.mock import Mock, patch
 
 import pytest
@@ -469,6 +470,217 @@ def test_named_brand_availability_is_preserved_when_classifier_also_requests_alt
     assert not plan["brand_alternative_request"]
 
 
+@pytest.mark.parametrize(("question", "category", "need"), [
+    ("มีหัวชาร์จ avs ไหมครับ", "หัวชาร์จ", "รองรับ AVS"),
+    ("pd 3.0 มีไหมครับ", "หัวชาร์จ", "รองรับ PD 3.0"),
+    ("มีหัวชาร์จ pd 2.0 ไหม", "หัวชาร์จ", "รองรับ PD 2.0"),
+    ("มีตัวไหนรองรับ mipps ไหม", "หัวชาร์จ", "รองรับ MiPPS"),
+    ("มีตัวไหนใช้ gps ได้บ้า", "นาฬิกา", "มี GPS ในตัว"),
+])
+def test_feature_search_uses_the_category_and_required_spec(question, category, need):
+    from backend.app.engine_v2 import GeminiAnswerer
+
+    product = {"name": "Model A", "description": need, "category": category, "brand": "Example"}
+    store = Store([product])
+    answerer = GeminiAnswerer(store)
+    history = [{"role": "user", "content": f"อยากได้{category}"}]
+
+    def model(prompt, *, source):
+        if source == "chat.intent":
+            assert "Use product_search when the customer asks which products meet a feature" in prompt
+            assert "feature, protocol, version, or technical requirement in needs" in prompt
+            assert "use the category from recent customer context" in prompt
+            mentions = ["หัวชาร์จ avs"] if question.startswith("มีหัวชาร์จ avs") else []
+            return json.dumps({"intent": "product_search", "category": category, "needs": [need],
+                               "product_mentions": mentions, "catalog_list": "models" if mentions else None,
+                               "requested_brand": None, "list_all": bool(mentions)}, ensure_ascii=False), "llm_grounded"
+        if source == "chat.catalog_scope":
+            return '{"catalog_list":null,"product_mentions":[],"feature_search":true}', "llm_grounded"
+        assert source == "chat.product_selection"
+        assert need in prompt
+        return '{"product_names":["Model A"]}', "llm_grounded"
+
+    with patch.object(answerer, "_call", side_effect=model), patch.object(
+        answerer, "answer", return_value=("มี Model A ครับ", "llm_grounded")
+    ):
+        reply = ProductChatEngine(store=store, answerer=answerer).answer(question, history=history)
+    assert reply["reason"] == "source_match"
+    assert reply["intent_analysis"]["product_names"] == ["Model A"]
+
+
+def test_intent_prompt_separates_product_specs_compatibility_and_catalog_presence():
+    from backend.app.engine_v2 import GeminiAnswerer
+
+    answerer = GeminiAnswerer(Store([]))
+    with patch.object(answerer, "_call", return_value=(
+        '{"intent":"product_info","product_names":[],"needs":["PD 3.0"]}', "intent_resolved",
+    )) as call:
+        answerer.extract_intent("AD1204U รองรับ PD 3.0 ไหม", [], [])
+
+    prompt = call.call_args.args[0]
+    assert "compatibility requires a separate receiving device" in prompt
+    assert "current stock of an identified listing or variant" in prompt
+    assert "asking that product's specification or device compatibility" in prompt
+    assert "For a category or multi-model price list, use product_search" in prompt
+    assert "which models/items/accessories in a category fit a named device" in prompt
+    assert "retain its exact literal name in product_mentions" in prompt
+    assert "not a request to list brands or all category models" in prompt
+
+
+def test_spec_search_can_use_shop_faq_with_the_exact_requested_version():
+    from backend.app.engine_v2 import GeminiAnswerer
+
+    products = [
+        {"name": "Model A", "category": "หัวชาร์จ", "description": "USB-C"},
+        {"name": "Model B", "category": "หัวชาร์จ", "description": "รองรับ PD 3.2"},
+    ]
+    faq = {"model_name": "Model A", "question": "รองรับชาร์จเร็วอะไรบ้าง",
+           "answer": "รองรับ PD 3.0", "source": {"table": "bot_faqs", "cell": "C33"}}
+    duplicate = {**faq, "source": {"table": "bot_faqs", "cell": "C34"}}
+    store = Store(products, [faq, duplicate])
+    answerer = GeminiAnswerer(store)
+
+    def model(prompt, *, source):
+        if source == "chat.intent":
+            return '{"intent":"product_search","category":"หัวชาร์จ","needs":["PD 3.0"]}', "llm_grounded"
+        if source == "chat.faq_selection":
+            assert len(json.loads(prompt.rsplit("FAQS: ", 1)[1])) == 1
+            return '{"indices":[0]}', "llm_grounded"
+        assert source == "chat.product_selection"
+        assert faq["answer"] in prompt
+        return '{"product_names":["Model A"]}', "llm_grounded"
+
+    with patch.object(answerer, "_call", side_effect=model), patch.object(
+        answerer, "answer", return_value=("มี Model A รองรับ PD 3.0 ครับ", "llm_grounded")
+    ) as answer:
+        reply = ProductChatEngine(store=store, answerer=answerer).answer("มีหัวชาร์จ PD 3.0 ไหม")
+    assert faq["answer"] in answer.call_args.args[1]
+    assert faq["source"] in reply["sources"]
+    assert duplicate["source"] in reply["sources"]
+
+
+def test_charger_search_can_recommend_a_partial_match_and_handoff_unverified_speed():
+    from backend.app.engine_v2 import GeminiAnswerer
+
+    products = [
+        {"name": "Charger A", "category": "หัวชาร์จ", "description": "Example = Hyper Charge (120W)"},
+        {"name": "Charger B", "category": "หัวชาร์จ", "description": "กำลังไฟรวม 150W\nExample = Hyper Charge (90W)"},
+    ]
+    store = Store(products)
+    answerer = GeminiAnswerer(store)
+    question = "มีหัวชาร์จที่ชาร์จ Example Ultra ได้เร็วเต็มกำลังไหม"
+
+    def model(prompt, *, source):
+        if source == "chat.intent":
+            return ('{"intent":"product_search","category":"หัวชาร์จ","needs":["full speed on Example Ultra"]}',
+                    "llm_grounded")
+        assert source == "chat.product_selection"
+        assert "charging_speed_unverified" in prompt
+        return ('{"product_names":["Charger B"],"charging_speed_unverified":true,'
+                '"receiving_brand":"Example"}', "llm_grounded")
+
+    with patch.object(answerer, "_call", side_effect=model), patch.object(
+        answerer, "answer", return_value=("Charger A เป็นตัวเลือก แต่ยังยืนยันชาร์จเร็วเต็มกำลังไม่ได้ครับ", "llm_grounded")
+    ) as answer:
+        reply = main._finalize_handoff_reply(ProductChatEngine(store=store, answerer=answerer).answer(question))
+    assert reply["status"] == "answered"
+    assert reply["handoff_required"] is True
+    assert reply["handoff_reason"] == "charging_speed_unverified"
+    assert "CHARGING_PARTIAL_MATCH" in answer.call_args.args[1]
+    assert "KB_PRODUCT: Charger A" in answer.call_args.args[1]
+    assert "KB_PRODUCT: Charger B" not in answer.call_args.args[1]
+    assert "ยังยืนยันชาร์จเร็วเต็มกำลังไม่ได้" in reply["answer"]
+
+
+def test_charging_review_checks_model_evidence_before_confirming_fast_charge():
+    from backend.app.engine_v2 import GeminiAnswerer
+
+    class ReviewStore(Store):
+        def runtime_config(self):
+            return {}
+
+    basic = "รองรับการชาร์จผ่าน USB-C กับ Samsung และ OPPO"
+    brand_speed = "Samsung รองรับชาร์จเร็ว 60W"
+    model_speed = "OPPO Reno 13F รองรับชาร์จเร็ว 30W"
+    evidence = "\n".join((basic, brand_speed, model_speed))
+    question = "ใช้กับ Samsung S22 Ultra และ OPPO Reno 13F ได้ไหม"
+    review = {"answer": "ชาร์จเร็วได้ทั้งสองรุ่นครับ", "handoff_reason": "none", "charging_checks": [
+        {"device": "Samsung S22 Ultra", "basic": "unverified", "basic_evidence": "",
+         "fast": "supported", "fast_evidence": brand_speed, "fast_detail": "60W"},
+        {"device": "OPPO Reno 13F", "basic": "unverified", "basic_evidence": "",
+         "fast": "supported", "fast_evidence": model_speed, "fast_detail": "30W"},
+    ], "basic_supported_brands": ["Samsung", "OPPO"], "basic_brand_evidence": basic}
+    answerer = GeminiAnswerer(ReviewStore([]))
+    with patch.object(answerer, "_call", side_effect=[
+        ('{"answer":"ใช้ได้ครับ","handoff_reason":"none"}', "llm_grounded"),
+        (json.dumps(review, ensure_ascii=False), "llm_grounded"),
+    ]):
+        text, reason = answerer.answer(question, evidence, intent="compatibility")
+    assert reason == "charging_speed_unverified"
+    assert "Samsung S22 Ultra" in text and text.count("รองรับการชาร์จพื้นฐาน") == 2
+    assert "60W" not in text
+    assert "OPPO Reno 13F" in text and "30W" in text
+
+
+@pytest.mark.parametrize(("draft_reason", "review_reason", "needs_numeric_repair"), [
+    ("charging_speed_unverified", "charging_speed_unverified", False),
+    ("none", "charging_speed_unverified", False),
+    ("none", "charging_speed_unverified", True),
+    ("none", "none", False),
+])
+def test_botworker_engine_preserves_compatibility_answer_with_optional_handoff(
+    draft_reason, review_reason, needs_numeric_repair
+):
+    from backend.app.chat_inputs import NormalizedChatInput
+    from backend.app.engine_v2 import GeminiAnswerer
+
+    scope = {"platform": "shopee", "shop_id": "1", "shop_name": "Shop A"}
+    question = "AD1204U ใช้กับ Samsung S22 Ultra และ OPPO Reno 13F ได้ไหม"
+    if needs_numeric_repair:
+        question += " Samsung S22 Ultra รองรับ 100W ไหม"
+    description = "ใช้ชาร์จ Samsung ซีรีส์ S22 ผ่าน USB-C\nข้อมูลตามแบรนด์: Samsung = 60W, OPPO = 47W"
+    answer = "**Samsung S22 Ultra:** ใช้ชาร์จได้ครับ"
+    fast_charge_unverified = review_reason == "charging_speed_unverified"
+    if fast_charge_unverified:
+        answer += "\n\nOPPO Reno 13F ยังยืนยันไม่ได้ครับ ขอให้แอดมินตรวจสอบความเข้ากันได้และชาร์จเร็วเพิ่มเติมครับ"
+        answer += "\n\nSamsung ยังยืนยันการชาร์จเร็วไม่ได้ครับ"
+    else:
+        description += " Samsung S22 Ultra และ OPPO Reno 13F รองรับชาร์จเร็ว"
+        answer += " และรองรับชาร์จเร็วครับ\n\n**OPPO Reno 13F:** ใช้ชาร์จและรองรับชาร์จเร็วครับ"
+    product = {"name": "AD1204U", "description": description}
+    faq = {"model_name": "AD1204U", "question": "ใช้กับเครื่องรุ่นไหนได้บ้าง?",
+           "answer": "อุปกรณ์ที่รองรับ - Samsung - OPPO"}
+    request = main.LegacyEngineAnswerRequest(conversation_id="conv-1", message_id="msg-1",
+                                             shop_id="1", platform="shopee")
+    message = {"event": NormalizedChatInput("text", text=question), "media": []}
+
+    def model(_self, prompt, _stage="intent", *, source):
+        if source == "chat.intent":
+            return '{"intent":"compatibility","product_names":["AD1204U"],"charging_compatibility":true}', "llm_grounded"
+        if source == "chat.answer":
+            assert "A brand-level protocol or wattage table is not model-level evidence" in prompt
+            assert faq["answer"] in prompt
+            return json.dumps({"answer": answer, "handoff_reason": draft_reason}, ensure_ascii=False), "llm_grounded"
+        assert source == "chat.answer_review"
+        if needs_numeric_repair and prompt.startswith("ANSWER REVIEW"):
+            return json.dumps({"answer": "**Samsung S22 Ultra รองรับ 100W:** ใช้ชาร์จได้ครับ",
+                               "handoff_reason": "none"}, ensure_ascii=False), "llm_grounded"
+        return json.dumps({"answer": answer, "handoff_reason": review_reason}, ensure_ascii=False), "llm_grounded"
+
+    with patch.object(main, "_authorize_engine_request"), \
+         patch.object(main, "_shop_context", return_value=(scope, {"products": [product], "faqs": [faq]})), \
+         patch.object(legacy_data, "get_inbound_message", return_value=message), \
+         patch.object(legacy_data, "get_conversation", return_value={"legacy_shop_name": "Shop A"}), \
+         patch.object(legacy_data, "history_for_conversation", return_value=[]), \
+         patch.object(GeminiAnswerer, "_call", autospec=True, side_effect=model):
+        reply = main.legacy_engine_answer(request)
+    assert reply["answer"] == answer
+    assert reply["bot_status"] == "answered"
+    assert reply["handoff_required"] is fast_charge_unverified
+    assert reply["handoff_reason"] == ("charging_speed_unverified" if fast_charge_unverified else None)
+    assert (reply["conversation_id"], reply["message_id"]) == ("conv-1", "msg-1")
+
+
 def test_catalog_scope_review_recovers_brand_list_from_generic_inventory_plan():
     from backend.app.engine_v2 import GeminiAnswerer
 
@@ -584,3 +796,153 @@ def test_troubleshooting_with_a_remaining_method_continues_without_handoff():
     assert reply["handoff_required"] is False
     assert reply["answer"] == "ลองเปลี่ยนอะแดปเตอร์ครับ"
     assert check.call_args.kwargs["source"] == "chat.troubleshooting_progress"
+
+
+def test_product_card_charger_can_find_a_separately_listed_compatible_cable():
+    charger = {
+        "name": "CUKTECH AD1404T",
+        "category": "หัวชาร์จ",
+        "description": "USB-C1 และ USB-C2 จ่ายไฟสูงสุด 20V/6A; รวมสูงสุด 140W",
+    }
+    cable = {
+        "name": "CUKTECH CTC620P",
+        "category": "สายชาร์จ",
+        "description": "USB/C To USB/C; รองรับกระแสไฟ 6A; มี E-Marker; ยาว 2 เมตร",
+    }
+
+    class CardCableAnswerer(PlannedAnswerer):
+        def __init__(self):
+            super().__init__("product_search", category="สายชาร์จ", product_names=[charger["name"]],
+                             needs=["สาย USB-C to USB-C ใช้กับหัวชาร์จ AD1404T"])
+            self.candidates = []
+
+        def select_products(self, question, needs, candidates):
+            self.candidates = candidates
+            return [cable["name"]], "products_selected"
+
+        def answer(self, question, evidence, **kwargs):
+            self.evidence = evidence
+            return ("แนะนำ CUKTECH CTC620P ค่ะ เป็นสาย USB-C to USB-C รองรับ 6A ",
+                    "llm_grounded")
+
+    answerer = CardCableAnswerer()
+    engine = ProductChatEngine(store=Store([charger, cable]), answerer=answerer)
+
+    reply = engine.answer("ส่งการ์ด AD1404T มาแล้ว หาสายชาร์จใช้กับหัวนี้มีแนะนำไหมครับ",
+                          card_context=[{"product_name": charger["name"]}])
+
+    assert reply["reason"] == "source_match"
+    assert reply["intent_analysis"]["product_names"] == [cable["name"]]
+    assert [item["name"] for item in answerer.candidates] == [cable["name"]]
+    assert "CUKTECH AD1404T" in answerer.evidence
+    assert "USB-C1" in answerer.evidence
+    assert "CUKTECH CTC620P" in answerer.evidence
+
+
+def test_model_inventory_shows_at_most_ten_examples():
+    products = [{"name": f"Model {i:02}", "category": "สายชาร์จ"} for i in range(14)]
+    engine = ProductChatEngine(
+        store=Store(products),
+        answerer=PlannedAnswerer("product_search", category="สายชาร์จ", catalog_list="models"),
+    )
+    result = engine.answer("มีสายชาร์จทุกรุ่นอะไรบ้าง")
+    assert result["answer"].count("\n- ") == 10
+    assert "ตัวอย่าง" in result["answer"]
+
+
+def test_catalog_scope_keeps_search_criteria_and_drops_receiving_device():
+    from backend.app.engine_v2 import GeminiAnswerer
+
+    answerer = GeminiAnswerer(Store([]))
+    with patch.object(answerer, "_call", side_effect=[
+        ('{"intent":"product_search","category":"charger","catalog_list":"models",'
+         '"list_all":true,"needs":["fast charging"],"product_mentions":["Phone 17"]}', "ok"),
+        ('{"catalog_list":null,"feature_search":true,"needs":["fast charging for Phone 17"],'
+         '"product_mentions":[]}', "ok"),
+    ]) as call:
+        plan, _ = answerer.extract_intent("หัวไหนชาร์จ Phone 17 ได้เร็ว", [], [], product_categories=["charger"])
+    assert plan["needs"] == ["fast charging for Phone 17"]
+    assert plan["product_mentions"] == []
+    assert not plan["list_all"]
+    assert "purchasing target" in call.call_args.args[0]
+
+
+def test_bare_model_uses_base_kb_instead_of_classifier_inferred_listing_variant():
+    base = {"name": "Brand AD1204U (หัวชาร์จ)", "brand": "Brand", "category": "หัวชาร์จ",
+            "description": "BASE DOCUMENTATION"}
+    variant = {**base, "name": "Brand AD1204U With Cable", "description": "LISTING DOCUMENTATION"}
+    answerer = PlannedAnswerer("compatibility", charging_compatibility=True,
+                              product_names=[variant["name"]], product_mentions=["AD1204U"])
+    engine = ProductChatEngine(store=Store([base, variant]), answerer=answerer)
+    engine.answer("AD1204U ใช้กับมือถือได้ไหม")
+    assert "BASE DOCUMENTATION" in answerer.evidence
+    assert "LISTING DOCUMENTATION" not in answerer.evidence
+
+
+def test_feature_search_can_report_exact_match_in_other_category_as_alternative():
+    from backend.app.engine_v2 import GeminiAnswerer
+
+    products = [
+        {"name": "Charger A", "category": "หัวชาร์จ", "description": "PD3.0"},
+        {"name": "Bank A", "category": "powerbank", "description": "USB-C"},
+    ]
+    faq = {"model_name": "Bank A", "question": "Supported standards", "answer": "Protocol PD2.0"}
+    store = Store(products, [faq])
+    answerer = GeminiAnswerer(store)
+
+    def model(prompt, *, source):
+        if source == "chat.intent":
+            return '{"intent":"product_search","category":"หัวชาร์จ","needs":["PD 2.0"],"catalog_list":null}', "ok"
+        if source == "chat.catalog_scope":
+            return '{"feature_search":true,"product_mentions":[]}', "ok"
+        if source == "chat.faq_selection":
+            return '{"indices":[0]}', "ok"
+        assert source == "chat.product_selection"
+        if "Bank A" not in prompt:
+            return '{"product_names":[]}', "ok"
+        assert "Protocol PD2.0" in prompt
+        return '{"product_names":["Bank A"]}', "ok"
+
+    with patch.object(answerer, "_call", side_effect=model), patch.object(
+        answerer, "answer", return_value=("ยังไม่พบหัวชาร์จในข้อมูล แต่ Bank A รองรับ PD2.0 ครับ", "llm_grounded")
+    ) as answer:
+        result = main._finalize_handoff_reply(ProductChatEngine(store=store, answerer=answerer).answer(
+            "มีหัวชาร์จ PD 2.0 ไหม"))
+    assert result["status"] == "answered"
+    assert not result["handoff_required"]
+    assert "ALTERNATIVE_CATEGORY" in answer.call_args.args[1]
+    assert "powerbank" in answer.call_args.args[1]
+
+
+def test_charger_search_validates_named_device_before_confirming_full_speed():
+    from backend.app.engine_v2 import GeminiAnswerer
+
+    products = [
+        {"name": "Charger A", "description": "USB-C", "linked_faqs": [
+            {"answer": "Example = Hyper Charge (120W)"},
+        ]},
+        {"name": "Charger B", "description": "Example = Hyper Charge (90W)"},
+    ]
+    answerer = GeminiAnswerer(Store(products))
+    with patch.object(answerer, "_call", return_value=(
+        '{"product_names":["Charger B"],"charging_speed_unverified":false}', "ok",
+    )):
+        result = answerer.select_products("หาเครื่องชาร์จ Example Ultra เต็มกำลัง", [], products,
+                                          charging_target={"device": "Example Ultra", "brand": "Example"})
+    assert result == (["Charger A"], "charging_speed_unverified")
+
+
+def test_accessory_fit_ignores_fast_charging_review_when_no_receiving_device_is_asked():
+    from backend.app.engine_v2 import GeminiAnswerer
+
+    class ReviewStore(Store):
+        def runtime_config(self):
+            return {}
+
+    answerer = GeminiAnswerer(ReviewStore([]))
+    payload = {"answer": "ใช้กับพอร์ต USB-C ได้ครับ", "handoff_reason": "charging_speed_unverified",
+               "charging_checks": [{"device": "Cable A", "basic": "unverified", "fast": "unverified"}]}
+    with patch.object(answerer, "_call", return_value=(json.dumps(payload), "ok")):
+        result = answerer.answer("Cable A ใช้กับ Charger B ได้ไหม", "ทั้งสองชิ้นใช้ USB-C",
+                                 intent="compatibility", charging_pairing=False)
+    assert result == ("ใช้กับพอร์ต USB-C ได้ครับ", "llm_grounded")

@@ -779,7 +779,7 @@ class IntentFlowTests(unittest.TestCase):
         self.assertEqual(first["intent_analysis"]["product_names"], ["Black Shark Pad B"])
         self.assertEqual(second["intent_analysis"]["product_names"], ["Black Shark Pad B"])
 
-    def test_complete_category_list_keeps_all_names_with_compact_product_facts(self):
+    def test_large_category_list_returns_ten_examples_without_generating_inventory(self):
         prompts = []
         products = [{"name": f"Watch model {index}", "description": "ประเภทสินค้า: smart watch\n" + ("รายละเอียด " * 1500),
                      "category": "smart watch", "source": {}} for index in range(14)]
@@ -791,10 +791,11 @@ class IntentFlowTests(unittest.TestCase):
                                    "unresolved": False})
             return "มีนาฬิกา 14 รุ่นครับ " + ", ".join(item["name"] for item in products)
         result = self.engine(products, generate).answer("นาฬิกามีรุ่นอะไรบ้าง")
-        self.assertEqual(len(result["intent_analysis"]["product_names"]), 14)
-        self.assertIn("count=14", prompts[-1])
-        self.assertLess(len(prompts[-1]), 30000)
-        self.assertTrue(all(item["name"] in prompts[-1] for item in products))
+        self.assertEqual(result["reason"], "catalog_models")
+        self.assertEqual(result["answer"].count("\n- "), 10)
+        self.assertIn("ตัวอย่าง", result["answer"])
+        self.assertNotIn("Watch model 10", result["answer"])
+        self.assertEqual(len(prompts), 1)
 
     def test_recommendation_selection_sends_only_the_intent_selected_category(self):
         prompts = []
