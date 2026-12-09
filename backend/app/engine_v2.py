@@ -1705,6 +1705,8 @@ class ProductChatEngine:
                             "session_id": session_id, "handoff_mock": False, "handoff_sent": False}
                 return {**handoff("brand_catalog_incomplete", "product_search"), "session_id": session_id}
         names = [name for name in plan["product_names"] if name in catalog]
+        recent_scopes = [turn.get("product_scope") for turn in history[-10:]
+                         if turn.get("role") == "user" and isinstance(turn.get("product_scope"), dict)]
         if requested_brand and not names:
             names.extend(str(item.get("name") or "") for item in brand_products)
         for mention in plan.get("product_mentions", []):
@@ -1722,15 +1724,16 @@ class ProductChatEngine:
                 for mention in mentions.keys() & {base, without_brand}:
                     mentions[mention].append(name)
             if all(len(matches) == 1 for matches in mentions.values()):
-                names = [matches[0] for matches in mentions.values()]
+                context_names = {name for scope in recent_scopes[-2:] if not scope.get("category")
+                                 for name in scope.get("product_names", [])}
+                names = [*(matches[0] for matches in mentions.values()),
+                         *(name for name in names if name in context_names)]
             elif intent == "compatibility":
                 names = [*(name for matches in mentions.values() for name in matches), *names]
         names = list(dict.fromkeys(name for name in names if name in catalog))[:10]
         if not names and not plan.get("product_mentions") and intent in {
                 "product_info", "compatibility", "comparison", "troubleshooting", "stock_availability",
                 "warranty_info", "spare_part"}:
-            recent_scopes = [turn.get("product_scope") for turn in history[-10:]
-                             if turn.get("role") == "user" and isinstance(turn.get("product_scope"), dict)]
             for previous_scope in reversed(recent_scopes[-2:]):
                 if previous_scope.get("category"):
                     break

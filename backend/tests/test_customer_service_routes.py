@@ -1008,3 +1008,21 @@ def test_multi_product_compatibility_uses_base_models_and_keeps_each_models_faq(
     cable_block, charger_block = answerer.evidence.split(f"KB_PRODUCT: {models[1]['name']}")
     assert compatibility[0]["answer"] in cable_block and compatibility[0]["answer"] not in charger_block
     assert compatibility[1]["answer"] in charger_block and compatibility[1]["answer"] not in cable_block
+
+
+def test_compatibility_keeps_a_component_resolved_from_recent_context():
+    models = [
+        {"name": "Cable A", "description": "USB-C cable"},
+        {"name": "Adapter B", "description": "USB-C adapter"},
+        {"name": "Adapter C", "description": "USB-C adapter"},
+    ]
+    names = [model["name"] for model in models]
+    answerer = PlannedAnswerer("compatibility", charging_compatibility=True,
+                              product_names=names, product_mentions=names[1:])
+    history = [{"role": "user", "content": "ขอข้อมูล Cable A",
+                "product_scope": {"product_names": [names[0]]}}]
+    result = ProductChatEngine(store=Store(models), answerer=answerer).answer(
+        "แล้วสายรุ่นที่คุยกัน ใช้ชาร์จ Phone X กับ Adapter B และ Adapter C ได้ไหม", history=history
+    )
+    assert set(result["intent_analysis"]["product_names"]) == set(names)
+    assert models[0]["description"] in answerer.evidence
