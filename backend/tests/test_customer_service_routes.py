@@ -604,22 +604,22 @@ def test_charging_review_checks_model_evidence_before_confirming_fast_charge():
     model_speed = "OPPO Reno 13F รองรับชาร์จเร็ว 30W"
     evidence = "\n".join((basic, brand_speed, model_speed))
     question = "ใช้กับ Samsung S22 Ultra และ OPPO Reno 13F ได้ไหม"
-    review = {"answer": "ชาร์จเร็วได้ทั้งสองรุ่นครับ", "handoff_reason": "none", "charging_checks": [
-        {"device": "Samsung S22 Ultra", "basic": "unverified", "basic_evidence": "",
-         "fast": "supported", "fast_evidence": brand_speed, "fast_detail": "60W"},
-        {"device": "OPPO Reno 13F", "basic": "unverified", "basic_evidence": "",
-         "fast": "supported", "fast_evidence": model_speed, "fast_detail": "30W"},
-    ], "basic_supported_brands": ["Samsung", "OPPO"], "basic_brand_evidence": basic}
+    draft = {"answer": "ชาร์จเร็วได้ทั้งสองรุ่นครับ", "handoff_reason": "none"}
+    reviewed_answer = ("ทั้งสองรุ่นใช้ชาร์จผ่าน USB-C ได้ครับ สำหรับ OPPO Reno 13F "
+                       "ข้อมูลยืนยันชาร์จเร็ว 30W ส่วนความเร็วของ Samsung S22 Ultra "
+                       "ยังยืนยันไม่ได้ เดี๋ยวให้แอดมินตรวจสอบครับ")
+    review = {"answer": reviewed_answer, "handoff_reason": "charging_speed_unverified"}
     answerer = GeminiAnswerer(ReviewStore([]))
     with patch.object(answerer, "_call", side_effect=[
-        ('{"answer":"ใช้ได้ครับ","handoff_reason":"none"}', "llm_grounded"),
+        (json.dumps(draft, ensure_ascii=False), "llm_grounded"),
         (json.dumps(review, ensure_ascii=False), "llm_grounded"),
-    ]):
+    ]) as call:
         text, reason = answerer.answer(question, evidence, intent="compatibility")
+    review_prompt = call.call_args.args[0]
+    assert evidence in review_prompt
+    assert "A brand-level protocol or wattage table is not model-level evidence" in review_prompt
     assert reason == "charging_speed_unverified"
-    assert "Samsung S22 Ultra" in text and text.count("รองรับการชาร์จพื้นฐาน") == 2
-    assert "60W" not in text
-    assert "OPPO Reno 13F" in text and "30W" in text
+    assert text == reviewed_answer
 
 
 @pytest.mark.parametrize(("draft_reason", "review_reason", "needs_numeric_repair"), [
@@ -657,6 +657,8 @@ def test_botworker_engine_preserves_compatibility_answer_with_optional_handoff(
     def model(_self, prompt, _stage="intent", *, source):
         if source == "chat.intent":
             return '{"intent":"compatibility","product_names":["AD1204U"],"charging_compatibility":true}', "llm_grounded"
+        if source == "chat.faq_selection":
+            return '{"indices":[0]}', "llm_grounded"
         if source == "chat.answer":
             assert "A brand-level protocol or wattage table is not model-level evidence" in prompt
             assert faq["answer"] in prompt
@@ -946,3 +948,54 @@ def test_accessory_fit_ignores_fast_charging_review_when_no_receiving_device_is_
         result = answerer.answer("Cable A ใช้กับ Charger B ได้ไหม", "ทั้งสองชิ้นใช้ USB-C",
                                  intent="compatibility", charging_pairing=False)
     assert result == ("ใช้กับพอร์ต USB-C ได้ครับ", "llm_grounded")
+
+
+def test_device_charger_recommendation_uses_product_search_before_a_charger_is_selected():
+    from backend.app.engine_v2 import GeminiAnswerer
+
+    answerer = GeminiAnswerer(Store([]))
+    with patch.object(answerer, "_call", side_effect=[
+        ('{"intent":"compatibility","category":"charger","charging_compatibility":true,'
+         '"product_recommendation_request":true,"product_mentions":["Phone 17"],'
+         '"product_names":[],"needs":["full speed"]}', "ok"),
+        ('{"feature_search":true,"product_mentions":[],'
+         '"charging_target":{"device":"Phone 17","brand":"Example"}}', "ok"),
+    ]):
+        plan, _ = answerer.extract_intent("หัวไหนชาร์จ Phone 17 ได้เต็มกำลัง", [], [],
+                                         product_categories=["charger"])
+    assert plan["intent"] == "product_search"
+    assert plan["product_mentions"] == []
+    assert plan["charging_target"] == {"device": "Phone 17", "brand": "Example"}
+
+
+@pytest.mark.parametrize("faq_selection", [([21], "faq_selected"), (None, "llm_unavailable")])
+def test_multi_product_compatibility_uses_base_models_and_keeps_each_models_faq(faq_selection):
+    models = [
+        {"name": "Brand Cable A (สายชาร์จ)", "brand": "Brand", "category": "สายชาร์จ",
+         "description": "USB-C to USB-C"},
+        {"name": "Brand Adapter B (หัวชาร์จ)", "brand": "Brand", "category": "หัวชาร์จ",
+         "description": "USB PD"},
+    ]
+    listings = [{"name": "Brand Cable A Blue Bundle"}, {"name": "Brand Adapter B Travel Kit"}]
+    troubleshooting = [
+        {"model_name": model["name"], "question": f"Incident {index}", "answer": "Repair procedure"}
+        for model in models for index in range(21)
+    ]
+    compatibility = [
+        {"model_name": model["name"], "question": "Which devices are supported?",
+         "answer": f"{model['name']} supports Phone X"}
+        for model in models
+    ]
+    answerer = PlannedAnswerer("compatibility", charging_compatibility=True,
+                              product_names=[item["name"] for item in listings],
+                              product_mentions=["Cable A", "Adapter B"])
+    store = Store([*models, *listings], [*troubleshooting, *compatibility])
+    with patch.object(answerer, "select_faqs", create=True, return_value=faq_selection) as select_faqs:
+        reply = ProductChatEngine(store=store, answerer=answerer).answer(
+            "Cable A กับ Adapter B ใช้ชาร์จ Phone X ได้ไหม"
+        )
+    assert reply["intent_analysis"]["product_names"] == [model["name"] for model in models]
+    assert [call.args[1][-1] for call in select_faqs.call_args_list] == compatibility
+    cable_block, charger_block = answerer.evidence.split(f"KB_PRODUCT: {models[1]['name']}")
+    assert compatibility[0]["answer"] in cable_block and compatibility[0]["answer"] not in charger_block
+    assert compatibility[1]["answer"] in charger_block and compatibility[1]["answer"] not in cable_block
