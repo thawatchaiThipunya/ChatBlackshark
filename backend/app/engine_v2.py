@@ -1246,7 +1246,7 @@ class GeminiAnswerer:
             review_handoff = reviewed.get("handoff_reason")
             if check_charging_speed and review_handoff in ("none", "charging_speed_unverified"):
                 compatibility_handoff = review_handoff
-            elif charging_pairing is True and review_handoff == "insufficient_shop_evidence":
+            elif intent == "compatibility" and charging_pairing is not None and review_handoff == "insufficient_shop_evidence":
                 compatibility_handoff = review_handoff
         if not supported_wording(raw, evidence, question, intent=intent):
             return None, "unsafe_answer"

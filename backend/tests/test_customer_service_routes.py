@@ -934,7 +934,11 @@ def test_charger_search_validates_named_device_before_confirming_full_speed():
     assert result == (["Charger A"], "charging_speed_unverified")
 
 
-def test_accessory_fit_ignores_fast_charging_review_when_no_receiving_device_is_asked():
+@pytest.mark.parametrize(("review_reason", "expected_reason"), [
+    ("charging_speed_unverified", "llm_grounded"),
+    ("insufficient_shop_evidence", "insufficient_shop_evidence"),
+])
+def test_accessory_fit_handles_review_handoff_without_a_receiving_device(review_reason, expected_reason):
     from backend.app.engine_v2 import GeminiAnswerer
 
     class ReviewStore(Store):
@@ -942,12 +946,17 @@ def test_accessory_fit_ignores_fast_charging_review_when_no_receiving_device_is_
             return {}
 
     answerer = GeminiAnswerer(ReviewStore([]))
-    payload = {"answer": "ใช้กับพอร์ต USB-C ได้ครับ", "handoff_reason": "charging_speed_unverified",
-               "charging_checks": [{"device": "Cable A", "basic": "unverified", "fast": "unverified"}]}
-    with patch.object(answerer, "_call", return_value=(json.dumps(payload), "ok")):
+    draft = {"answer": "ใช้กับพอร์ต USB-C ได้ครับ", "handoff_reason": "none"}
+    reviewed = {"answer": "ใช้กับพอร์ต USB-C ได้ครับ" if expected_reason == "llm_grounded" else
+                "ทั้งสองชิ้นเป็น USB-C แต่ยังยืนยันว่าใช้ร่วมกันได้ไหม เดี๋ยวแอดมินตรวจสอบครับ",
+                "handoff_reason": review_reason}
+    with patch.object(answerer, "_call", side_effect=[
+        (json.dumps(draft), "ok"),
+        (json.dumps(reviewed), "ok"),
+    ]):
         result = answerer.answer("Cable A ใช้กับ Charger B ได้ไหม", "ทั้งสองชิ้นใช้ USB-C",
                                  intent="compatibility", charging_pairing=False)
-    assert result == ("ใช้กับพอร์ต USB-C ได้ครับ", "llm_grounded")
+    assert result == (reviewed["answer"], expected_reason)
 
 
 def test_device_charger_recommendation_uses_product_search_before_a_charger_is_selected():
