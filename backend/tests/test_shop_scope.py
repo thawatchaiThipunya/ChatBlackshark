@@ -4,6 +4,25 @@ from backend.app.store import SupabaseStore
 
 
 class ShopScopeTests(unittest.TestCase):
+    def test_commerce_shop_alias_resolves_without_an_attached_file(self):
+        store = SupabaseStore(url="https://example.supabase.co", publishable_key="test")
+        responses = {
+            "platforms?select=p_id,code,name&limit=1000": [
+                {"p_id": 1, "code": "shopee"}, {"p_id": 2, "code": "tiktok"},
+            ],
+            "shopnames?select=s_id,p_id,shop_id,shop_name,code_81,status&limit=1000": [
+                {"s_id": 10, "p_id": 1, "shop_id": "111", "shop_name": "Shop", "code_81": "Alias"},
+                {"s_id": 11, "p_id": 2, "shop_id": "222", "shop_name": "Shop", "code_81": "Alias"},
+            ],
+            "shop_files?select=s_id,shop_id,file_name&limit=2000": [],
+        }
+        store._request = lambda path, payload=None: responses[path]
+
+        self.assertEqual(store.resolve_commerce_shop("tiktok", "Alias")["shop_id"], "222")
+        self.assertEqual(store.resolve_commerce_shop("tiktok", "222")["commerce_shop_name"], "Alias")
+        self.assertIsNone(store.resolve_commerce_shop("shopee", "222"))
+        self.assertIsNone(store.resolve_shop_scope("tiktok", "Alias"))
+
     def test_shop_pagination_continues_when_server_page_cap_is_smaller(self):
         store = SupabaseStore(url="https://example.supabase.co", publishable_key="test")
         store.resolve_shop_scope = lambda platform, shop_id: {
@@ -55,7 +74,7 @@ class ShopScopeTests(unittest.TestCase):
                 {"p_id": 1, "code": "shopee", "name": "Shopee"},
                 {"p_id": 2, "code": "lazada", "name": "Lazada"},
             ],
-            "shopnames?select=s_id,p_id,shop_id,shop_name,status&limit=1000": [
+            "shopnames?select=s_id,p_id,shop_id,shop_name,code_81,status&limit=1000": [
                 {"s_id": 10, "p_id": 1, "shop_id": "111", "shop_name": "Black Shark Thailand", "status": "NORMAL"},
                 {"s_id": 20, "p_id": 2, "shop_id": "222", "shop_name": "Other Store", "status": "ACTIVE"},
             ],
@@ -106,7 +125,7 @@ class ShopScopeTests(unittest.TestCase):
         store = SupabaseStore(url="https://example.supabase.co", publishable_key="test")
         responses = {
             "platforms?select=p_id,code,name&limit=1000": [{"p_id": 1, "code": "shopee", "name": "Shopee"}],
-            "shopnames?select=s_id,p_id,shop_id,shop_name,status&limit=1000": [
+            "shopnames?select=s_id,p_id,shop_id,shop_name,code_81,status&limit=1000": [
                 {"s_id": 10, "p_id": 1, "shop_id": "111", "shop_name": "No KB Store", "status": "NORMAL"},
             ],
             "shop_files?select=s_id,shop_id,file_name&limit=2000": [],
@@ -116,21 +135,36 @@ class ShopScopeTests(unittest.TestCase):
         self.assertEqual(store.shop_scopes(), [])
         self.assertEqual(store.knowledge_for_shop("shopee", "111"), (None, None))
 
-    def test_same_source_filename_cannot_authorize_two_shops(self):
+    def test_shared_file_is_readable_only_by_mapped_shops(self):
         store = SupabaseStore(url="https://example.supabase.co", publishable_key="test")
         responses = {
-            "platforms?select=p_id,code,name&limit=1000": [{"p_id": 1, "code": "shopee", "name": "Shopee"}],
-            "shopnames?select=s_id,p_id,shop_id,shop_name,status&limit=1000": [
+            "platforms?select=p_id,code,name&limit=1000": [{"p_id": 1, "code": "shopee"}, {"p_id": 2, "code": "tiktok"}],
+            "shopnames?select=s_id,p_id,shop_id,shop_name,code_81,status&limit=1000": [
                 {"s_id": 10, "p_id": 1, "shop_id": "111", "shop_name": "Store A"},
-                {"s_id": 20, "p_id": 1, "shop_id": "222", "shop_name": "Store B"},
+                {"s_id": 20, "p_id": 2, "shop_id": "222", "shop_name": "Store B"},
             ],
             "shop_files?select=s_id,shop_id,file_name&limit=2000": [
                 {"s_id": 10, "shop_id": "111", "file_name": "products.xlsx"},
                 {"s_id": 20, "shop_id": "222", "file_name": "products.xlsx"},
             ],
         }
-        store._request = lambda path, payload=None: responses[path]
-        self.assertEqual(store.shop_scopes(), [])
+        def read(path, payload=None):
+            if path.startswith("bot_products?"):
+                return [{"name": "Model", "item_ids": ["456", "999"], "source": {
+                    "file": "products.xlsx", "product_url": "https://shopee.co.th/product/111/456",
+                }}] if path.endswith("offset=0") else []
+            if path.startswith("bot_faqs?"):
+                return [{"model_name": "Model", "source": {"file": "products.xlsx"}}] if path.endswith("offset=0") else []
+            return responses[path]
+
+        store._request = read
+        _, shopee = store.knowledge_for_shop("shopee", "111")
+        _, tiktok = store.knowledge_for_shop("tiktok", "222")
+        self.assertEqual(shopee["products"][0]["item_ids"], ["456"])
+        self.assertEqual(tiktok["products"][0]["item_ids"], [])
+        self.assertNotIn("product_url", tiktok["products"][0]["source"])
+        self.assertEqual(tiktok["faqs"], shopee["faqs"])
+        self.assertEqual(store.knowledge_for_shop("tiktok", "111"), (None, None))
 
 
 if __name__ == "__main__":

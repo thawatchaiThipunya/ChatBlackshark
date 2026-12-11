@@ -9,6 +9,22 @@ from backend.tests.test_engine_policy_flow import Answerer
 
 
 class KBOnlyProductSourceTests(unittest.TestCase):
+    def test_reviewed_shopee_card_requires_same_shop_id_and_live_title(self):
+        title = "Supersale extra mystery words"
+        product = {"name": "Acme Watch X", "source": {
+            "verified_shopee_card_titles": {"111": {"123": title}},
+        }}
+        scope = {"platform": "shopee", "shop_id": "111", "commerce_shop_name": "Shop"}
+        with patch.object(main.legacy_data, "product_identities_by_ids",
+                          return_value={"123": {"name": title}}) as lookup:
+            matched, missing = main._resolve_shop_cards(scope, "", ["123"], [], [product])
+            self.assertEqual([row["name"] for row in matched], ["Acme Watch X"])
+            self.assertEqual(missing, [])
+            self.assertEqual(main._resolve_shop_cards({**scope, "shop_id": "222"}, "", ["123"], [], [product]),
+                             ([], ["123"]))
+            lookup.return_value = {"123": {"name": "Different listing"}}
+            self.assertEqual(main._resolve_shop_cards(scope, "", ["123"], [], [product]), ([], ["123"]))
+
     def setUp(self):
         self.token = "t" * 40
         self.scope = {"platform": "shopee", "shop_id": "111", "shop_name": "Shop A"}
@@ -194,6 +210,94 @@ class KBOnlyProductSourceTests(unittest.TestCase):
         find_order.assert_called_once_with("buyer-7", "Shop A", "ORDER-123")
         list_orders.assert_not_called()
         self.assertEqual(result, {"orders": [{"order_sn": "ORDER-123"}], "order_reference": "ORDER-123"})
+
+    def test_engine_payload_alias_uses_canonical_chat_shop_and_platform_product_adapter(self):
+        scope = {"platform": "tiktok", "shop_id": "111", "shop_name": "Shop A",
+                 "commerce_shop_name": "ShopAlias"}
+        request = main.LegacyEngineAnswerRequest(conversation_id="conv", message_id="msg",
+                                                platform="tiktok", shop_id="ShopAlias")
+        event = normalize_chat_input({"message_type": "item", "content": {"item_id": 123}})
+        with patch.dict(os.environ, {"LEGACY_ENGINE_TOKEN": self.token}), \
+             patch.object(main.store, "knowledge_for_shop", return_value=(scope, self.knowledge)) as knowledge, \
+             patch.object(main.legacy_data, "get_inbound_message", return_value={"event": event}) as message, \
+             patch.object(main.legacy_data, "get_conversation", return_value={"customer_id": "buyer"}) as chat, \
+             patch.object(main.legacy_data, "history_for_conversation", return_value=[]) as history, \
+             patch.object(main.legacy_data, "product_identities_by_ids", return_value={
+                 "123": {"item_id": "123", "name": "Acme Watch X"},
+             }) as listings, patch.object(main, "ProductChatEngine", CapturingEngine):
+            response = main.legacy_engine_answer(request, authorization=f"Bearer {self.token}")
+        self.assertEqual((response["platform"], response["shop_id"]), ("tiktok", "111"))
+        knowledge.assert_called_once_with("tiktok", "ShopAlias")
+        message.assert_called_once_with("conv", "msg", "111", "tiktok", [scope])
+        chat.assert_called_once_with("conv", "111", "tiktok", [scope])
+        self.assertEqual(history.call_args.args[:3], ("conv", "111", "tiktok"))
+        listings.assert_called_once_with(["123"], "ShopAlias", platform="tiktok")
+
+    def test_test_answer_greets_when_unmapped_card_has_no_question(self):
+        response = self.run_test_answer({"question": "", "platform": "shopee", "shop_id": "ShopAlias",
+                                         "item_ids": ["456"]})
+        self.assertEqual(response["status"], "answered")
+        self.assertEqual(response["reason"], "product_card_followup")
+        self.assertFalse(response["handoff_required"])
+        self.assertEqual(response["unresolved_item_ids"], ["456"])
+        self.assertEqual((response["platform"], response["shop_id"]), ("shopee", "111"))
+
+    def test_botworker_greets_for_product_cards_without_a_question(self):
+        cases = [
+            ("106727613", "ZMIThailand", "12242964957",
+             "CUKTECH (รวมอุปกรณ์ชาร์จ) หัวชาร์จ สายชาร์จ สำหรับ iPad /iPhone 14 - iPhone 18",
+             ["CUKTECH HA716T", "CUKTECH A18T"], False),
+            ("1191420560", "BlackShark", "50661100978",
+             "Black Shark Magcooler 6 Pro พัดลมระบายความร้อนมือถือ มีจอในตัว ลดความร้อน 50 องศา -1Y",
+             ["Black Shark Magcooler 6 Pro"], True),
+        ]
+        for shop_id, shop, item_id, title, names, verified in cases:
+            with self.subTest(shop=shop):
+                scope = {"platform": "shopee", "shop_id": shop_id, "shop_name": shop,
+                         "commerce_shop_name": shop}
+                knowledge = {"products": [
+                    {"name": name, "description": "สเปกสินค้า", "item_ids": [item_id],
+                     "source": {"verified_shopee_card_titles": {shop_id: {item_id: title}}}
+                     if verified else {}}
+                    for name in names
+                ], "faqs": []}
+                event = normalize_chat_input({"message_type": "item", "content": {"item_id": item_id}})
+                request = main.TicketAnswerRequest(conversation_id="conv", message_id="msg",
+                                                   platform="shopee", shop_id=shop_id)
+                with patch.object(main, "_shop_context", return_value=(scope, knowledge)), \
+                     patch.object(main.legacy_data, "get_inbound_message", return_value={"event": event}), \
+                     patch.object(main.legacy_data, "get_conversation",
+                                  return_value={"legacy_shop_name": shop}), \
+                     patch.object(main.legacy_data, "history_for_conversation", return_value=[]), \
+                     patch.object(main.legacy_data, "product_identities_by_ids",
+                                  return_value={item_id: {"name": title}}):
+                    reply = main._answer_legacy_message(request)
+                self.assertEqual(reply["status"], "answered")
+                self.assertEqual(reply["reason"], "product_card_followup")
+                self.assertFalse(reply["handoff_required"])
+                self.assertIn("สอบถาม", reply["answer"])
+                self.assertEqual(reply["unresolved_item_ids"], [] if verified else [item_id])
+                if verified:
+                    self.assertEqual(reply["product_name"], names[0])
+
+    def test_tiktok_order_route_uses_mapped_shop_and_verified_buyer(self):
+        scope = {"platform": "tiktok", "shop_id": "111", "shop_name": "Shop A",
+                 "commerce_shop_name": "ShopAlias"}
+        request = main.TicketAnswerRequest(conversation_id="conv", message_id="msg",
+                                           platform="tiktok", shop_id="ShopAlias")
+        event = normalize_chat_input({"message_type": "text", "text": "เลขออเดอร์ 1234567890"})
+        with patch.object(main, "_shop_context", return_value=(scope, self.knowledge)), \
+             patch.object(main.legacy_data, "get_inbound_message", return_value={"event": event}), \
+             patch.object(main.legacy_data, "get_conversation", return_value={"customer_id": "buyer"}), \
+             patch.object(main.legacy_data, "history_for_conversation", return_value=[]), \
+             patch.object(main.legacy_data, "find_order_by_id", return_value={
+                 "order_id": "1234567890", "status": "SHIPPED", "items": [],
+             }) as lookup, patch.object(main, "ProductChatEngine", CapturingEngine):
+            main._answer_legacy_message(request)
+            result = CapturingEngine.call_kwargs["commerce_lookup"]("order_status", [], [])
+        lookup.assert_called_once_with("tiktok", "ShopAlias", "1234567890", customer_id="buyer")
+        self.assertEqual(result["orders"][0]["order_status"], "จัดส่งแล้ว")
+        self.assertEqual(result["orders"][0]["order_status_raw"], "SHIPPED")
 
     def test_botworker_order_lookup_requests_clarification_for_multiple_unmatched_orders(self):
         engine = CapturingEngine

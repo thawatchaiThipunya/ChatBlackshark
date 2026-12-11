@@ -32,6 +32,7 @@ class SupabaseStore:
         self.token = token or os.getenv("LLM_KEY_STORE_TOKEN", "")
         self.encryption_key = encryption_key or os.getenv("LLM_KEY_ENCRYPTION_KEY", "")
         self._cache: tuple[float, dict[str, Any]] | None = None
+        self._shop_directory_cache: tuple[float, list[dict[str, Any]]] | None = None
         self._shop_scopes_cache: tuple[float, list[dict[str, Any]]] | None = None
         self._shop_knowledge_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
         self._runtime_cache: tuple[float, dict[str, Any]] | None = None
@@ -63,14 +64,54 @@ class SupabaseStore:
         self._cache = (time.monotonic(), data)
         return data
 
+    def _shop_directory(self) -> list[dict[str, Any]]:
+        if self._shop_directory_cache and time.monotonic() - self._shop_directory_cache[0] < 60:
+            return self._shop_directory_cache[1]
+        platforms = self._request("platforms?select=p_id,code,name&limit=1000")
+        shops = self._request("shopnames?select=s_id,p_id,shop_id,shop_name,code_81,status&limit=1000")
+        platform_by_id = {str(row.get("p_id")): row for row in platforms if isinstance(row, dict)}
+        result = []
+        alias_owners: dict[tuple[str, str], set[str]] = {}
+        for row in shops:
+            if not isinstance(row, dict):
+                continue
+            platform = platform_by_id.get(str(row.get("p_id"))) or {}
+            code = str(platform.get("code") or "").strip().casefold()
+            shop_id = str(row.get("shop_id") or "").strip()
+            shop_name = str(row.get("shop_name") or "").strip()
+            alias = str(row.get("code_81") or "").strip()
+            if code and shop_id:
+                result.append({"s_id": str(row.get("s_id")), "platform": code,
+                               "platform_name": str(platform.get("name") or code),
+                               "shop_id": shop_id, "shop_name": shop_name,
+                               "code_81": alias, "status": row.get("status")})
+                if alias:
+                    alias_owners.setdefault((code, alias.casefold()), set()).add(shop_id)
+        for shop in result:
+            alias = shop["code_81"]
+            owners = alias_owners.get((shop["platform"], alias.casefold()), set())
+            shop["commerce_shop_name"] = alias if len(owners) == 1 else ""
+        self._shop_directory_cache = (time.monotonic(), result)
+        return result
+
+    def resolve_commerce_shop(self, platform: str, shop_id: str) -> dict[str, Any] | None:
+        """Accept a platform shop ID or an unambiguous commerce alias, independent of KB files."""
+        platform_key, shop_key = platform.strip().casefold(), shop_id.strip()
+        if not platform_key or not shop_key:
+            return None
+        shops = [shop for shop in self._shop_directory() if shop["platform"] == platform_key]
+        matches = [shop for shop in shops if shop["shop_id"] == shop_key]
+        if not matches:
+            matches = [shop for shop in shops if shop["commerce_shop_name"]
+                       and shop["commerce_shop_name"].casefold() == shop_key.casefold()]
+        return matches[0] if len(matches) == 1 else None
+
     def shop_scopes(self) -> list[dict[str, Any]]:
         """Return shops whose KB files are explicitly attached in Supabase."""
         if self._shop_scopes_cache and time.monotonic() - self._shop_scopes_cache[0] < 60:
             return self._shop_scopes_cache[1]
-        platforms = self._request("platforms?select=p_id,code,name&limit=1000")
-        shops = self._request("shopnames?select=s_id,p_id,shop_id,shop_name,status&limit=1000")
+        shops = self._shop_directory()
         files = self._request("shop_files?select=s_id,shop_id,file_name&limit=2000")
-        platform_by_id = {str(row.get("p_id")): row for row in platforms if isinstance(row, dict)}
         files_by_shop: dict[tuple[str, str], list[str]] = {}
         for row in files:
             if not isinstance(row, dict) or not row.get("file_name"):
@@ -78,26 +119,17 @@ class SupabaseStore:
             key = (str(row.get("s_id")), str(row.get("shop_id")))
             files_by_shop.setdefault(key, []).append(str(row["file_name"]))
         result = []
-        for row in shops:
-            if not isinstance(row, dict):
-                continue
-            shop_id = str(row.get("shop_id") or "").strip()
-            shop_name = str(row.get("shop_name") or "").strip()
-            platform = platform_by_id.get(str(row.get("p_id"))) or {}
-            code = str(platform.get("code") or "").strip().casefold()
-            attached = list(dict.fromkeys(files_by_shop.get((str(row.get("s_id")), shop_id), [])))
-            if shop_id and shop_name and code and attached:
-                result.append({"platform": code, "platform_name": str(platform.get("name") or code),
-                               "shop_id": shop_id, "shop_name": shop_name,
-                               "files": attached, "status": row.get("status")})
+        for shop in shops:
+            attached = list(dict.fromkeys(files_by_shop.get((shop["s_id"], shop["shop_id"]), [])))
+            if shop["shop_name"] and attached:
+                result.append({**{key: value for key, value in shop.items() if key != "s_id"},
+                               "files": attached})
         file_owners: dict[str, set[tuple[str, str]]] = {}
         for scope in result:
             for file_name in scope["files"]:
                 file_owners.setdefault(file_name, set()).add((scope["platform"], scope["shop_id"]))
-        result = [{**scope, "files": [file_name for file_name in scope["files"]
-                    if len(file_owners[file_name]) == 1]}
-                  for scope in result]
-        result = [scope for scope in result if scope["files"]]
+        for scope in result:
+            scope["shared_files"] = [name for name in scope["files"] if len(file_owners[name]) > 1]
         self._shop_scopes_cache = (time.monotonic(), result)
         return result
 
@@ -105,8 +137,13 @@ class SupabaseStore:
         platform_key, shop_key = platform.strip().casefold(), shop_id.strip()
         if not platform_key or not shop_key:
             return None
-        return next((scope for scope in self.shop_scopes()
-                     if scope["platform"] == platform_key and scope["shop_id"] == shop_key), None)
+        scopes = self.shop_scopes()
+        exact = [scope for scope in scopes if scope["platform"] == platform_key and scope["shop_id"] == shop_key]
+        if exact:
+            return exact[0] if len(exact) == 1 else None
+        shop = self.resolve_commerce_shop(platform_key, shop_key)
+        return next((scope for scope in scopes if shop and scope["platform"] == platform_key
+                     and scope["shop_id"] == shop["shop_id"]), None)
 
     def knowledge_for_shop(self, platform: str, shop_id: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         """Resolve a shop and return only KB rows from files assigned to that exact shop."""
@@ -147,6 +184,8 @@ class SupabaseStore:
         for row in products:
             source = row.get("source") or {}
             product_url = source.get("product_url")
+            shared = source.get("file") in scope.get("shared_files", [])
+            verified_item_id = ""
             if scope["platform"] == "shopee" and isinstance(product_url, str) and product_url:
                 try:
                     url = urllib.parse.urlsplit(product_url)
@@ -162,6 +201,13 @@ class SupabaseStore:
                     source = {key: value for key, value in source.items()
                               if key not in {"product_url", "url_source"}}
                     row = {**row, "source": source}
+                else:
+                    verified_item_id = path[2]
+            if shared:
+                if not verified_item_id:
+                    source = {key: value for key, value in source.items()
+                              if key not in {"product_url", "url_source"}}
+                row = {**row, "source": source, "item_ids": [verified_item_id] if verified_item_id else []}
             cell = str(source.get("cell") or "") if isinstance(source, dict) else ""
             if cell:
                 identity = (str(source.get("file") or ""), str(source.get("sheet") or ""), cell,
