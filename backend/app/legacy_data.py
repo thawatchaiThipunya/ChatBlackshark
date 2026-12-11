@@ -14,14 +14,23 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from pymongo import MongoClient, DESCENDING
+from pymongo.errors import PyMongoError
 
-from .chat_inputs import card_references, normalize_chat_input
+from .chat_inputs import NormalizedChatInput, card_references, normalize_chat_input
+from .history_context import ORDER_EVIDENCE, asks_for_evidence, requested_case_details
 
 
 _clients: dict[str, MongoClient] = {}
 _shop_alias_cache: dict[tuple[str, str, str], tuple[float, bool]] = {}
 _legacy_shop_name_cache: dict[tuple[str, str], tuple[float, str | None]] = {}
 logger = logging.getLogger("blackshark.legacy_data")
+
+TIKTOK_MEDIA_HOSTS = frozenset({
+    "p16-oec-sg.ibyteimg.com", "p19-oec-sg.ibyteimg.com", "p16-oec-va.ibyteimg.com",
+    "p16-oec-general.tiktokcdn.com", "p16-common-sign.tiktokcdn.com", "p19-common-sign.tiktokcdn.com",
+    "v16m-default.tiktokcdn.com",
+})
+LAZADA_MEDIA_HOSTS = frozenset({"th-live-01.slatic.net", "laz-img-sg.alicdn.com", "laz-img-cdn.alicdn.com"})
 
 
 def _client(kind: str) -> MongoClient:
@@ -132,14 +141,43 @@ def _shadow_collection():
     return _collection(_admin_db(), "LEGACY_SHADOW_REPLIES_COLLECTION", "shadow_replies")
 
 
-def _orders_collection():
-    return _collection(_commerce_db(), "LEGACY_ORDERS_COLLECTION",
-                       os.getenv("ORDER_COLLECTION", "ShpOrders"))
+_PRODUCT_COLLECTIONS = {
+    "shopee": (("LEGACY_PRODUCTS_COLLECTION", "MONGO_COLLECTION"), "ShpProducts"),
+    "tiktok": (("MONGO_COLLECTION_Tiktok",), "TikProducts"),
+    "lazada": (("MONGO_COLLECTION_Lazada",), "OpenLazadaProducts"),
+}
+_ORDER_COLLECTIONS = {
+    "shopee": (("LEGACY_ORDERS_COLLECTION", "ORDER_COLLECTION"), "ShpOrders"),
+    "tiktok": (("ORDER_COLLECTION_Tiktok",), "TikOrders"),
+    "lazada": (("ORDER_COLLECTION_Lazada",), "OpenLazadaOrders"),
+}
+_PRODUCT_FIELDS = {
+    "shopee": ("item_id", "item_name"),
+    "tiktok": ("id", "title"),
+    "lazada": ("item_id", "attributes.name"),
+}
+_ORDER_FIELDS = {
+    "shopee": ("shopname", "order_sn", "order_status"),
+    "tiktok": ("shopname", "id", "status"),
+    "lazada": ("ShopName", "order_id", "statuses"),
+}
+_ORDER_ITEM_FIELDS = {
+    "shopee": ("item_list", "item_id", "item_name"),
+    "tiktok": ("line_items", "product_id", "product_name"),
+}
 
 
-def _products_collection():
-    return _collection(_commerce_db(), "LEGACY_PRODUCTS_COLLECTION",
-                       os.getenv("MONGO_COLLECTION", "ShpProducts"))
+def _commerce_collection(settings: tuple[str, ...], default: str):
+    name = next((value for key in settings if (value := os.getenv(key, "").strip())), default)
+    return _commerce_db()[name]
+
+
+def _orders_collection(platform: str = "shopee"):
+    return _commerce_collection(*_ORDER_COLLECTIONS[platform])
+
+
+def _products_collection(platform: str = "shopee"):
+    return _commerce_collection(*_PRODUCT_COLLECTIONS[platform])
 
 
 def _item_id_values(values: list[str]) -> list[Any]:
@@ -149,9 +187,10 @@ def _item_id_values(values: list[str]) -> list[Any]:
         if not clean:
             continue
         result.append(clean)
-        if clean.isdigit():
+        if len(clean) <= 19 and clean.isascii() and clean.isdecimal():
             numeric = int(clean)
-            result.append(numeric)
+            if numeric <= 2**63 - 1:
+                result.append(numeric)
             if numeric <= 2**53:
                 result.append(float(numeric))
     return result
@@ -168,7 +207,7 @@ def _trusted_media_url(url: str) -> bool:
     try:
         parsed = urlparse(url)
         host = (parsed.hostname or "").lower().rstrip(".")
-        allowed = host.endswith(".supabase.co") or host.endswith(".susercontent.com") or host in {
+        allowed = host in TIKTOK_MEDIA_HOSTS | LAZADA_MEDIA_HOSTS or host.endswith(".supabase.co") or host.endswith(".susercontent.com") or host in {
             "cf.shopee.co.th", "img.sp.mms.shopee.sg", "deo.shopeemobile.com",
         }
         return parsed.scheme == "https" and allowed and not parsed.username and not parsed.password and parsed.port in (None, 443)
@@ -265,8 +304,92 @@ def _resolve_shopee_sticker_extension(package_id: str, sticker_id: str, region: 
         return None
 
 
-def _message_event(raw_payload: Any, fallback_text: str) -> tuple[Any, dict[str, Any]]:
+def _lazada_message_event(payload: dict[str, Any], fallback_text: str) -> tuple[NormalizedChatInput, dict[str, Any]] | None:
+    data = payload.get("data")
+    source = data if isinstance(data, dict) and "template_id" in data else payload
+    template = str(source.get("template_id") or "")
+    kind = {"1": "text", "3": "image", "6": "video", "10006": "item", "10007": "order"}.get(template)
+    if not kind:
+        return None
+    content = source.get("content")
+    if isinstance(content, str) and len(content) <= 65536:
+        try:
+            content = json.loads(content)
+        except (ValueError, RecursionError):
+            content = {"txt": content} if kind == "text" else {}
+    fields = {**source, **(content if isinstance(content, dict) else {})}
+    text = str(fields.get("txt") or fields.get("text") or (fallback_text if kind == "text" else ""))[:1000]
+    event = normalize_chat_input({"message_type": kind, "content": {
+        "text": text, "item_id": fields.get("item_id"), "item_name": fields.get("item_name"),
+        "order_sn": fields.get("order_id"),
+    }})
+    url = fields.get("img_url" if kind == "image" else "video_url") or fields.get("url")
+    media = [{"url": url, "kind": kind}] if kind in {"image", "video"} and isinstance(url, str) and len(url) <= 8192 and _trusted_media_url(url) else []
+    return event, {"media": media}
+
+
+def _tiktok_message_event(payload: dict[str, Any], fallback_text: str) -> tuple[NormalizedChatInput, dict[str, Any]] | None:
+    data = payload.get("data")
+    source = data if isinstance(data, dict) and isinstance(data.get("type"), str) else payload
+    kind = str(source.get("type") or "").strip().upper()
+    types = {"TEXT": "text", "PRODUCT_CARD": "item", "ORDER_CARD": "order",
+             "BUYER_ENTER_FROM_ORDER": "order", "IMAGE": "image", "VIDEO": "video"}
+    if kind not in types:
+        return None
+
+    content = source.get("content")
+    if isinstance(content, str) and len(content) <= 65536:
+        try:
+            content = json.loads(content)
+        except (ValueError, RecursionError):
+            content = content if kind == "TEXT" else None
+    fields = content if isinstance(content, dict) else {}
+    caption = next((value.strip()[:1000] for value in (fields.get("text"), fields.get("caption"))
+                    if isinstance(value, str) and value.strip()), "")
+    message_type = types[kind]
+    if message_type == "text":
+        text = next((value.strip()[:1000] for value in
+                    (fields.get("content"), fields.get("text"), content, fallback_text)
+                    if isinstance(value, str) and value.strip()), "")
+        return NormalizedChatInput("text" if text else "unknown", text), {"media": []}
+    if message_type in {"item", "order"}:
+        field = "product_id" if message_type == "item" else "order_id"
+        value = fields.get(field)
+        reference = str(value).strip() if type(value) in (str, int) else ""
+        if not re.fullmatch(r"[0-9]{1,100}", reference):
+            reference = ""
+        event = normalize_chat_input({"message_type": message_type, "content": {
+            "text": caption,
+            "item_id": reference if message_type == "item" else None,
+            "item_name": fields.get("product_name") or fields.get("title"),
+            "order_sn": reference if message_type == "order" else None,
+        }})
+        return event, {"media": []}
+
+    def media_url(key: str) -> str:
+        value = fields.get(key)
+        return value if isinstance(value, str) and len(value) <= 8192 and _trusted_media_url(value) else ""
+
+    url = media_url("url")
+    cover = media_url("cover") if message_type == "video" else ""
+    if url:
+        media = [{"url": url, "kind": message_type, **({"fallback_url": cover} if cover else {})}]
+    else:
+        media = [{"url": cover, "kind": "image", "cover_only": "true"}] if cover else []
+    return NormalizedChatInput(message_type, caption), {"media": media}
+
+
+def _message_event(raw_payload: Any, fallback_text: str, *,
+                   platform: str = "shopee") -> tuple[NormalizedChatInput, dict[str, Any]]:
     payload = raw_payload if isinstance(raw_payload, dict) else {}
+    if platform == "tiktok":
+        tiktok_event = _tiktok_message_event(payload, fallback_text)
+        if tiktok_event is not None:
+            return tiktok_event
+    if platform == "lazada":
+        lazada_event = _lazada_message_event(payload, fallback_text)
+        if lazada_event is not None:
+            return lazada_event
     outer = payload.get("data") if isinstance(payload.get("data"), dict) else {}
     inner = outer.get("content") if isinstance(outer.get("content"), dict) else payload
     content = inner.get("content") if isinstance(inner.get("content"), dict) else {}
@@ -350,7 +473,7 @@ def _expand_bundle(event: Any, media: list[dict[str, str]], conversation_id: str
         "message_id": {"$in": ids}, "$or": [{"role": "user"}, {"direction": "in"}]},
         {"_id": 0, "message_id": 1, "raw_payload": 1, "text": 1}).limit(20)
     by_id = {str(row.get("message_id") or ""): row for row in rows}
-    children = [_message_event(by_id[mid].get("raw_payload"), str(by_id[mid].get("text") or ""))
+    children = [_message_event(by_id[mid].get("raw_payload"), str(by_id[mid].get("text") or ""), platform=platform)
                 for mid in ids if mid in by_id]
     item_ids = list(dict.fromkeys([*event.item_ids, *(item_id for child, _ in children for item_id in child.item_ids)]))
     text = event.text or " ".join(child.text for child, _ in children if child.text)[:1000]
@@ -360,25 +483,85 @@ def _expand_bundle(event: Any, media: list[dict[str, str]], conversation_id: str
                    children=(*event.children, *(child for child, _ in children))), deduped
 
 
-def product_identities_by_ids(item_ids: list[str], shop_name: str) -> dict[str, dict[str, str]]:
+def _canonical_mongo_id(value: Any) -> str:
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value) if value is not None else ""
+
+
+def product_identities_by_ids(item_ids: list[str], shop_name: str, *,
+                              platform: str = "shopee") -> dict[str, dict[str, str]]:
     """Resolve card IDs to listing names only; product facts remain in the shop KB."""
+    platform = platform.strip().casefold()
     ids = list(dict.fromkeys(str(value).strip() for value in item_ids if str(value).strip()))[:20]
-    if not ids or not shop_name.strip():
+    if not ids or not shop_name.strip() or platform not in _PRODUCT_FIELDS:
         return {}
-    query = {"item_id": {"$in": _item_id_values(ids)}, "shopname": shop_name.strip()}
-    projection = {"_id": 0, "item_id": 1, "item_name": 1, "name": 1}
-    rows = _products_collection().find(query, projection).limit(20)
+    id_field, name_field = _PRODUCT_FIELDS[platform]
+    query = {id_field: {"$in": ids if platform == "tiktok" else _item_id_values(ids)},
+             "shopname": shop_name.strip()}
+    projection = {"_id": 0, id_field: 1, name_field: 1}
+    if platform == "shopee":
+        projection["name"] = 1
+    collection = _products_collection() if platform == "shopee" else _products_collection(platform)
     result: dict[str, dict[str, str]] = {}
-    for doc in rows:
-        stored_id = doc.get("item_id")
-        if stored_id is None:
+    for doc in collection.find(query, projection).limit(20):
+        canonical = _canonical_mongo_id(doc.get(id_field))
+        if not canonical:
             continue
-        canonical = str(int(stored_id)) if isinstance(stored_id, float) and stored_id.is_integer() else str(stored_id)
-        result[canonical] = {
-            "item_id": canonical,
-            "name": str(doc.get("item_name") or doc.get("name") or "")[:300],
-        }
+        if platform == "lazada":
+            attributes = doc.get("attributes")
+            name = attributes.get("name") if isinstance(attributes, dict) else None
+        else:
+            name = doc.get(name_field) or doc.get("name")
+        result[canonical] = {"item_id": canonical, "name": str(name or "")[:300]}
     return result
+
+
+def find_order_by_id(platform: str, shop_name: str, order_id: str, *,
+                     customer_id: str | None = None) -> dict[str, Any] | None:
+    """Resolve an order card; customer-facing calls must supply a verified buyer ID."""
+    platform, shop_name, order_id = platform.strip().casefold(), shop_name.strip(), order_id.strip()
+    if platform not in _ORDER_FIELDS or not shop_name or not order_id:
+        return None
+    shop_field, id_field, status_field = _ORDER_FIELDS[platform]
+    mongo_id: str | int = order_id
+    projection: dict[str, Any] = {"_id": 0, id_field: 1, status_field: 1}
+    if platform == "lazada":
+        if not order_id.isascii() or not order_id.isdecimal() or len(order_id) > 19:
+            return None
+        mongo_id = int(order_id)
+        if mongo_id > 2**63 - 1:
+            return None
+    else:
+        items_field, item_id_field, item_name_field = _ORDER_ITEM_FIELDS[platform]
+        projection[f"{items_field}.{item_id_field}"] = 1
+        projection[f"{items_field}.{item_name_field}"] = 1
+    if platform == "tiktok":
+        projection["shipping_provider"] = 1
+    query = {shop_field: shop_name, id_field: mongo_id}
+    if customer_id is not None:
+        buyer_field = {"shopee": "buyer_user_id", "tiktok": "user_id"}.get(platform)
+        if not buyer_field or not customer_id.strip():
+            return None
+        query[buyer_field] = ({"$in": _customer_ids(customer_id.strip())}
+                              if platform == "shopee" else customer_id.strip())
+    doc = _orders_collection(platform).find_one(query, projection, max_time_ms=5000)
+    if doc is None:
+        return None
+    if platform == "lazada":
+        # Resolve the header within this shop before following its order ID to the item collection.
+        rows = _collection(_commerce_db(), "ORDER_ITEMS_COLLECTION_Lazada", "OpenLazadaOrderItems").find(
+            {"order_id": doc[id_field], "ShopName": shop_name}, {"_id": 0, "name": 1}, max_time_ms=5000,
+        ).limit(20)
+        items = [{"item_id": "", "name": str(row["name"])[:300]} for row in rows if row.get("name")]
+    else:
+        items = [{"item_id": _canonical_mongo_id(row.get(item_id_field)),
+                  "name": str(row.get(item_name_field) or "")[:300]}
+                 for row in (doc.get(items_field) or [])[:20]
+                 if isinstance(row, dict) and (row.get(item_id_field) is not None or row.get(item_name_field))]
+    carrier = str(doc.get("shipping_provider") or "").strip()
+    return {"order_id": _canonical_mongo_id(doc[id_field]), "status": doc.get(status_field), "items": items,
+            **({"shipping_carrier": carrier[:100]} if carrier else {})}
 
 
 def list_conversations(*, allowed_shops: list[dict[str, Any]], query: str = "", shop_id: str = "",
@@ -475,7 +658,7 @@ def _format_message(row: dict[str, Any], shop_name: str, products: dict[str, dic
     role = str(row.get("role") or "")
     direction = str(row.get("direction") or "")
     is_user = role == "user" or direction == "in"
-    event, media_payload = _message_event(row.get("raw_payload"), str(row.get("text") or ""))
+    event, media_payload = _message_event(row.get("raw_payload"), str(row.get("text") or ""), platform=platform)
     event, media_payload["media"] = _expand_bundle(event, media_payload["media"], conversation_id, shop_id, platform)
     item_ids = list(event.item_ids)
     cards = [products[item_id] for item_id in item_ids if item_id in products]
@@ -546,15 +729,58 @@ def get_inbound_message(conversation_id: str, message_id: str, shop_id: str,
     conversation = get_conversation(conversation_id, shop_id, platform, allowed_shops)
     if not conversation:
         return None
-    row = _message_collection().find_one({"conversation_id": conversation_id, "message_id": message_id,
-        "shop_id": {"$in": _shop_id_values(shop_id)}, "platform": platform,
-        "$or": [{"role": "user"}, {"direction": "in"}]},
-        {"_id": 0, "message_id": 1, "text": 1, "raw_payload": 1, "created_timestamp": 1})
+    scope = {"conversation_id": conversation_id, "shop_id": {"$in": _shop_id_values(shop_id)},
+             "platform": platform}
+    inbound_filter = {**scope, "$or": [{"role": "user"}, {"direction": "in"}]}
+    fields = {"_id": 0, "message_id": 1, "text": 1, "raw_payload": 1, "created_timestamp": 1}
+    messages = _message_collection()
+    row = messages.find_one({**inbound_filter, "message_id": message_id}, fields)
     if not row:
         return None
-    event, media_payload = _message_event(row.get("raw_payload"), str(row.get("text") or ""))
+    event, media_payload = _message_event(row.get("raw_payload"), str(row.get("text") or ""), platform=platform)
     event, media_payload["media"] = _expand_bundle(event, media_payload["media"], conversation_id, shop_id, platform)
-    return {**row, "created_timestamp": _dt(row.get("created_timestamp")),
+    history_before_id = message_id
+    history_before = _dt(row.get("created_timestamp"))
+    if history_before:
+        try:
+            buffer = _collection(_admin_db(), "ADMIN_MONGO_COLLECTION_BUFFER_MESSAGES", "buffer_messages")
+            processing = {**scope, "status": "processing", "kind": {"$ne": "conv_lock"}}
+            anchor = buffer.find_one({**processing, "message_id": message_id}, {"_id": 0, "batch_id": 1}, max_time_ms=1500)
+            if anchor and isinstance(anchor.get("batch_id"), str) and anchor["batch_id"]:
+                member_ids = [entry["message_id"] for entry in buffer.find(
+                    {**processing, "batch_id": anchor["batch_id"]}, {"_id": 0, "message_id": 1},
+                    max_time_ms=1500).limit(20) if isinstance(entry.get("message_id"), str)]
+                if message_id in member_ids and len(member_ids) > 1:
+                    rows = list(messages.find({**inbound_filter, "message_id": {"$in": member_ids}},
+                        fields, max_time_ms=1800).sort([("created_timestamp", 1), ("message_id", 1)]).limit(20))
+                    if len(rows) > 1 and any(member.get("message_id") == message_id for member in rows):
+                        children = []
+                        media = {}
+                        for member in rows:
+                            child, child_payload = _message_event(
+                                member.get("raw_payload"), str(member.get("text") or ""), platform=platform)
+                            child, child_media = _expand_bundle(child, child_payload["media"], conversation_id, shop_id, platform)
+                            children.append(child)
+                            media.update((item["url"], item) for item in child_media)
+                        item_ids = tuple(dict.fromkeys(item_id for child in children for item_id in child.item_ids))[:10]
+                        order = next((child.order_sn for child in reversed(children) if child.order_sn), None)
+                        text = "\n".join(dict.fromkeys(child.text for child in children if child.text))[:1000]
+                        if any(child.message_type == "faq_liveagent" for child in children):
+                            kind = "faq_liveagent"
+                        elif any(card_references(child) for child in children):
+                            kind = "bundle_message"
+                        elif order:
+                            kind = "order"
+                        else:
+                            kind = "text" if text else event.message_type
+                        event = NormalizedChatInput(kind, text, item_ids, order, children=tuple(children))
+                        media_payload["media"] = list(media.values())[:10]
+                        history_before = _dt(rows[0].get("created_timestamp")) or history_before
+                        history_before_id = str(rows[0].get("message_id") or message_id)
+        except (PyMongoError, RuntimeError) as exc:
+            logger.warning("active_batch_read_failed type=%s", type(exc).__name__)
+    return {**row, "created_timestamp": _dt(row.get("created_timestamp")), "history_before": history_before,
+            "history_before_id": history_before_id,
             "event": event, "media": media_payload["media"],
             "shop_name": conversation.get("shop_name"), "legacy_shop_name": conversation.get("legacy_shop_name"),
             "customer_id": conversation.get("customer_id")}
@@ -562,8 +788,8 @@ def get_inbound_message(conversation_id: str, message_id: str, shop_id: str,
 
 def history_for_conversation(conversation_id: str, shop_id: str, platform: str,
                              shop_name: str, before: datetime | None = None,
-                             *, max_pairs: int = 5) -> list[dict[str, Any]]:
-    rows = _message_rows(conversation_id, shop_id, platform, before=before, limit=250)
+                             *, before_id: str | None = None, max_pairs: int = 5) -> list[dict[str, Any]]:
+    rows = _message_rows(conversation_id, shop_id, platform, before=before, before_id=before_id, limit=250)
     user_rows = [row for row in rows if row.get("role") == "user" or row.get("direction") == "in"]
     ids = [str(row.get("message_id") or "") for row in user_rows]
     shadows = _shadow_rows(conversation_id, shop_id, platform, ids, limit=500)
@@ -584,7 +810,7 @@ def history_for_conversation(conversation_id: str, shop_id: str, platform: str,
         role = str(row.get("role") or "")
         direction = str(row.get("direction") or "")
         if role == "user" or direction == "in":
-            event, media = _message_event(row.get("raw_payload"), str(row.get("text") or ""))
+            event, media = _message_event(row.get("raw_payload"), str(row.get("text") or ""), platform=platform)
             event, media["media"] = _expand_bundle(event, media["media"], conversation_id, shop_id, platform)
             item_ids = list(event.item_ids)
             cards = [{"item_id": item_id, "name": name} for item_id, name in card_references(event)]
@@ -592,6 +818,7 @@ def history_for_conversation(conversation_id: str, shop_id: str, platform: str,
             if event.message_type == "order" and event.order_sn and not user_content:
                 user_content = f"[การ์ดคำสั่งซื้อ เลข {event.order_sn}]"
             group_inputs.append({"role": "user", "content": user_content,
+                                 "customer_text": event.text,
                                  "created_at": _dt(row.get("created_timestamp")), "message_id": str(row.get("message_id") or ""),
                                  "order_sn": event.order_sn if event.message_type == "order" else None,
                                  "product_name": cards[0]["name"] if len(cards) == 1 and cards[0]["name"] else None,
@@ -603,7 +830,7 @@ def history_for_conversation(conversation_id: str, shop_id: str, platform: str,
                                  "vision_descriptions": [str(shadow_by_id.get(str(row.get("message_id") or ""), {}).get("bot_image_desc") or "").strip()]
                                     if shadow_by_id.get(str(row.get("message_id") or ""), {}).get("bot_image_desc") else [],
                                  "media": media["media"]})
-        elif direction == "out" and role in {"admin", "bot"} and not row.get("actor"):
+        elif direction == "out" and role in {"admin", "bot", "assistant"}:
             content = str(row.get("text") or "").strip()
             if content:
                 group_inputs.append({"role": "assistant", "content": content,
@@ -625,12 +852,30 @@ def history_for_conversation(conversation_id: str, shop_id: str, platform: str,
                           "intent_analysis": {}, "created_at": _dt(reply.get("created_at"))}
             else:
                 answer = event
+            # Only what was actually sent to the customer counts, never an unsent draft.
+            sent_text = event["content"]
+            answer["requested_case_details"] = sorted(requested_case_details(sent_text))
+            if answer["requested_case_details"]:
+                answer["case_request_text"] = sent_text
+            if asks_for_evidence(sent_text):
+                pending_users[-1]["awaiting_evidence"] = True
+                pending_users[-1]["awaiting_order"] = bool(re.search(ORDER_EVIDENCE, sent_text))
             grouped.append([*pending_users, answer])
             pending_users = []
+        elif grouped:
+            answer = grouped[-1][-1]
+            if asks_for_evidence(event["content"]):
+                asked = grouped[-1][-2]
+                asked["awaiting_evidence"] = True
+                asked["awaiting_order"] = bool(re.search(ORDER_EVIDENCE, event["content"]))
+            requested = requested_case_details(str(event.get("content") or ""))
+            if requested:
+                answer["requested_case_details"] = sorted(requested.union(answer.get("requested_case_details", [])))
+                answer["case_request_text"] = event["content"]
     if pending_users:
         replies = [shadow_by_id.get(str(item.get("message_id") or "")) for item in pending_users]
         reply = next((item for item in replies if item and item.get("bot_reply_text")), None)
-        tail = [{"role": "assistant", "content": str(reply["bot_reply_text"]),
+        tail = [{"role": "assistant", "content": str(reply["bot_reply_text"]), "requested_case_details": [],
                  "product_names": [], "intent_analysis": {}}] if reply else []
         grouped.append([*pending_users, *tail])
 
@@ -649,13 +894,27 @@ def history_for_conversation(conversation_id: str, shop_id: str, platform: str,
             "card_item_ids": card_item_ids[:10], "card_context": card_context[:10],
             "order_sn": next((item["order_sn"] for item in reversed(user_rows) if item.get("order_sn")), None),
             "vision_descriptions": [text for item in user_rows for text in item.get("vision_descriptions", []) if text]}
+        awaiting_evidence = bool(user_rows[-1].get("awaiting_evidence"))
+        user_turn["pending"] = group is grouped[-1] and (bool(pending_users) or awaiting_evidence)
+        user_turn["awaiting_order"] = bool(user_rows[-1].get("awaiting_order"))
+        user_turn["pending_question"] = "\n".join(dict.fromkeys(item["customer_text"] for item in user_rows
+                                                                 if item.get("customer_text")))[:1000]
+        user_turn["media"] = [item for row in user_rows for item in row.get("media", [])][:10]
         if len(user_rows) == 1 and user_rows[0].get("card_title"):
             user_turn["card_title"] = user_rows[0]["card_title"]
         result.append(user_turn)
         assistant = next((item for item in reversed(group) if item["role"] == "assistant"), None)
         if assistant and assistant.get("content"):
             result.append({"role": "assistant", "content": str(assistant["content"]),
-                           "product_names": assistant.get("product_names", [])})
+                           "product_names": assistant.get("product_names", []),
+                           "requested_case_details": assistant["requested_case_details"]})
+    if result:
+        result[-1]["case_requests"] = [
+            {"customer_issue": " ".join(turn["content"] for turn in group if turn["role"] == "user")[-240:],
+             "shop_request": turn["case_request_text"][:360],
+             "fields": turn["requested_case_details"]}
+            for group in grouped for turn in group if turn.get("case_request_text")
+        ][-16:]
     return result
 
 
@@ -669,6 +928,8 @@ def _customer_ids(customer_id: str) -> list[Any]:
 def _status_label(status: Any) -> str:
     value = str(status or "").upper()
     return {"UNPAID": "รอชำระเงิน", "READY_TO_SHIP": "รอจัดส่ง", "PROCESSED": "กำลังเตรียมสินค้า",
+            "AWAITING_COLLECTION": "รอขนส่งเข้ารับพัสดุ", "AWAITING_SHIPMENT": "รอจัดส่ง",
+            "IN_TRANSIT": "อยู่ระหว่างขนส่ง", "DELIVERED": "จัดส่งสำเร็จ",
             "SHIPPED": "จัดส่งแล้ว", "TO_CONFIRM_RECEIVE": "รอรับสินค้า", "COMPLETED": "จัดส่งสำเร็จ",
             "IN_CANCEL": "กำลังดำเนินการยกเลิก", "CANCELLED": "ยกเลิกแล้ว", "TO_RETURN": "อยู่ระหว่างคืนสินค้า",
             "LOGISTICS_NOT_START": "ยังไม่เริ่มจัดส่ง", "LOGISTICS_PICKUP_DONE": "ขนส่งเข้ารับพัสดุแล้ว",
