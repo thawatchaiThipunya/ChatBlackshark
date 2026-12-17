@@ -183,6 +183,14 @@ def normalize_chat_input(raw_payload: object | None, fallback_text: str = "") ->
                           for field_name in fields if source.get(field_name) not in (None, "")), None)
             if value is not None:
                 metadata[metadata_key] = str(value).strip()[:100]
+    model_ids = {}
+    for source in sources:
+        item_id = next(iter(_ids(source.get("product_id") or source.get("item_id"))), "")
+        model_id = _id(source.get("model_id")) if source.get("model_id") not in (None, "", 0) else ""
+        if item_id and model_id and item_id not in model_ids:
+            model_ids[item_id] = model_id
+    if model_ids:
+        metadata["card_model_ids"] = model_ids
     if typ == "text" and not ids and ITEM_ID_LIST.fullmatch(text):
         ids = _ids(text)
         typ = "item"

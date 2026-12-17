@@ -294,7 +294,8 @@ class CardChatFlowTests(unittest.TestCase):
         products_collection.assert_called_once()
         query, projection = products_collection.return_value.find.call_args.args
         self.assertEqual(query["shopname"], "BlackShark")
-        self.assertEqual(projection, {"_id": 0, "item_id": 1, "item_name": 1, "name": 1})
+        self.assertEqual(projection, {"_id": 0, "item_id": 1, "item_name": 1, "name": 1,
+                                      "model.model_id": 1, "model.model_name": 1})
 
 
 if __name__ == "__main__":

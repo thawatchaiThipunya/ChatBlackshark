@@ -564,7 +564,7 @@ def product_identities_by_ids(item_ids: list[str], shop_name: str, *,
              "shopname": shop_name.strip()}
     projection = {"_id": 0, id_field: 1, name_field: 1}
     if platform == "shopee":
-        projection["name"] = 1
+        projection.update({"name": 1, "model.model_id": 1, "model.model_name": 1})
     collection = _products_collection() if platform == "shopee" else _products_collection(platform)
     result: dict[str, dict[str, str]] = {}
     for doc in collection.find(query, projection).limit(20):
@@ -577,6 +577,13 @@ def product_identities_by_ids(item_ids: list[str], shop_name: str, *,
         else:
             name = doc.get(name_field) or doc.get("name")
         result[canonical] = {"item_id": canonical, "name": str(name or "")[:300]}
+        # Variation names let a combined listing resolve to the model the customer picked.
+        models = {str(model.get("model_id")).removesuffix(".0"): str(model.get("model_name") or "")[:200]
+                  for model in (doc.get("model") if isinstance(doc.get("model"), list) else [])[:100]
+                  if isinstance(model, dict) and model.get("model_id") not in (None, "")
+                  and str(model.get("model_name") or "").strip()}
+        if models:
+            result[canonical]["models"] = models
     return result
 
 

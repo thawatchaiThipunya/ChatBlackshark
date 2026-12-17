@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .engine_v2 import UNKNOWN_PRODUCT_CARD_GREETING, ProductChatEngine, describe_handoff_reason, get_catalog
 from .store import SupabaseStore
 from .chat_inputs import card_references, normalize_chat_input
-from .product_identity import match_catalog_product, match_catalog_products
+from .product_identity import match_catalog_product, match_catalog_products, model_code_candidates
 from .admin_auth import ADMIN_SESSION_COOKIE, require_admin as require_admin_session
 from .vision import describe_batch_with_key_rotation, describe_media_batch, describe_openrouter_batch
 from .ai_usage import set_usage_reference, reset_usage_reference
@@ -728,8 +728,42 @@ def _commerce_shop_name(scope, legacy_shop_name=""):
     return alias if alias and legacy_data.shop_alias_is_unique(scope["platform"], scope["shop_id"], alias) else ""
 
 
-def _resolve_shop_cards(scope, legacy_shop_name, item_ids, item_names, products):
-    """Mongo supplies scoped listing names. Only this shop's KB supplies product facts."""
+def _unresolved_card_reason(missing_item_ids: list[str], identified_ids: set[str]) -> str:
+    """item_id_not_found only when the marketplace lookup itself found no listing for an ID."""
+    return ("item_id_not_found" if any(item_id not in identified_ids for item_id in missing_item_ids)
+            else "card_not_in_shop_kb")
+
+
+def _variant_choice_reply(options: list[str], unresolved_item_ids: list[str]) -> dict[str, Any]:
+    listed = "\n".join(f"- {name}" for name in options[:10])
+    return _finalize_handoff_reply({
+        "status": "answered", "bot_status": "answered", "intent": "product_info",
+        "reason": "product_card_variant_choice",
+        "answer": f"สินค้านี้มีหลายรุ่นครับ\n{listed}\nไม่ทราบว่าสนใจรุ่นไหนครับ",
+        "handoff_required": False, "product_cards": [], "sources": [],
+        "variant_options": options[:10], "unresolved_item_ids": unresolved_item_ids,
+    })
+
+
+def _variant_names(identity: dict[str, Any], products: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """KB models named by each marketplace variation of one listing."""
+    result = {}
+    models = identity.get("models")
+    for model_id, model_name in (models.items() if isinstance(models, dict) else ()):
+        names = match_catalog_products(model_name, products)
+        if names:
+            result[model_id] = names
+    return result
+
+
+def _resolve_shop_cards(scope, legacy_shop_name, item_ids, item_names, products, *,
+                        model_ids=None, customer_text="", details=None):
+    """Mongo supplies scoped listing names. Only this shop's KB supplies product facts.
+
+    model_ids (aligned with item_ids) names the variation a variation card picked;
+    customer_text may name one model a combined listing sells. details, when given,
+    receives the IDs Mongo found and the KB models each unresolved listing sells.
+    """
     identities = {}
     lookup_ids = list(dict.fromkeys(item_id for item_id in item_ids if item_id))
     if lookup_ids:
@@ -747,10 +781,13 @@ def _resolve_shop_cards(scope, legacy_shop_name, item_ids, item_names, products)
     for index in range(max(len(item_ids), len(item_names))):
         item_id = str(item_ids[index]) if index < len(item_ids) else ""
         payload_name = str(item_names[index] or "") if index < len(item_names) else ""
-        mongo_name = str(identities.get(item_id, {}).get("name") or "")
+        identity = identities.get(item_id, {})
+        mongo_name = str(identity.get("name") or "")
         title = mongo_name if item_id else payload_name
-        names = []
-        if mongo_name and scope["platform"] == "shopee":
+        variants = _variant_names(identity, products) if item_id else {}
+        model_id = str(model_ids[index] or "") if model_ids and index < len(model_ids) else ""
+        names = variants.get(model_id, []) if model_id else []
+        if mongo_name and scope["platform"] == "shopee" and not names:
             for product in products:
                 source = product.get("source") or {}
                 verified = source.get("verified_shopee_card_titles")
@@ -766,9 +803,22 @@ def _resolve_shop_cards(scope, legacy_shop_name, item_ids, item_names, products)
                 (product.get("item_ids") if isinstance(product.get("item_ids"), (list, tuple, set))
                  else [product.get("item_ids")]))]
             names = match_catalog_products(mongo_name or payload_name, id_matches, item_id=item_id)
+        # A chosen variation that names no KB model is not a question about which model.
+        options = [] if model_id else list(dict.fromkeys(name for found in variants.values() for name in found))
+        if not names and len(options) < 2 and not model_id:
+            options = model_code_candidates(title, products)
+        if not names and len(options) > 1 and customer_text:
+            # The customer named one of the models this combined listing sells.
+            names = match_catalog_products(customer_text, [product for product in products
+                                                           if product.get("name") in options])
+            names = names if len(names) == 1 else []
         if not names:
             unresolved.append(item_id or payload_name)
+            if details is not None and len(options) > 1:
+                details.setdefault("variant_options", {})[item_id] = sorted(options)
         rows.extend({"item_id": item_id, "name": name, "product_name": name} for name in names)
+    if details is not None:
+        details["identified"] = {item_id for item_id in identities if identities[item_id].get("name")}
     return rows, unresolved
 
 
@@ -885,13 +935,21 @@ def _answer_scoped_legacy_message(request: TicketAnswerRequest, scope: dict[str,
             if not order_reference and previous_user.get("pending") and _is_order_followup(active_text):
                 order_reference = previous_user.get("order_sn")
         card_only = is_product_card_event and not active_text and not (media or order_reference)
+        card_model_ids = event.metadata.get("card_model_ids") or {}
+        card_details: dict[str, Any] = {}
         listings, unresolved_cards = _resolve_shop_cards(
             scope, legacy_shop_name, [item_id for item_id, _ in references],
-            [name for _, name in references], catalog_products)
+            [name for _, name in references], catalog_products,
+            model_ids=[card_model_ids.get(item_id, "") for item_id, _ in references],
+            customer_text=active_text, details=card_details)
         resolved_ids = {row["item_id"] for row in listings}
         missing_item_ids = [item_id for item_id in current_card_ids if item_id not in resolved_ids]
+        variant_options = next((card_details["variant_options"][item_id] for item_id in missing_item_ids
+                                if item_id in card_details.get("variant_options", {})), None)
         if card_only and not listings:
-            return {**_unresolved_card_greeting(missing_item_ids),
+            reply = (_variant_choice_reply(variant_options, missing_item_ids) if variant_options
+                     else _unresolved_card_greeting(missing_item_ids))
+            return {**reply,
                     "conversation_id": request.conversation_id, "message_id": request.message_id,
                     "history_pair_count": min(5, (len(history) + 1) // 2),
                     "image_description": "", "image_descriptions": []}
@@ -909,7 +967,7 @@ def _answer_scoped_legacy_message(request: TicketAnswerRequest, scope: dict[str,
 
     unresolved_card_reason = None
     if unresolved_cards and not listings and (active_text or plain_ids):
-        unresolved_card_reason = "item_id_not_found" if missing_item_ids else "card_not_in_shop_kb"
+        unresolved_card_reason = _unresolved_card_reason(missing_item_ids, card_details.get("identified", set()))
         if pending_turn and not plain_ids:
             unresolved_card_reason = "card_product_unverified"
     if unresolved_card_reason and plain_ids:
@@ -1170,14 +1228,20 @@ def legacy_engine_test_answer(request: LegacyEngineTestAnswerRequest,
         [{"url": url, "type": "image"} for url in request.images if url], question
     ) if request.images else []
     catalog = knowledge.get("products", [])
+    card_details: dict[str, Any] = {}
     kb_card_rows, unmatched_ids = _resolve_shop_cards(
-        scope, "", request.item_ids, request.item_names, catalog)
+        scope, "", request.item_ids, request.item_names, catalog,
+        customer_text=customer_question, details=card_details)
     unresolved_card_reason = (
         ("card_product_unverified" if pending_turn else "card_not_in_shop_kb")
         if unmatched_ids and not kb_card_rows and customer_question else None
     )
+    variant_options = next((card_details["variant_options"][item_id] for item_id in unmatched_ids
+                            if item_id in card_details.get("variant_options", {})), None)
     if card_only and not kb_card_rows:
-        return {**_unresolved_card_greeting(unmatched_ids), **shop_identity,
+        reply = (_variant_choice_reply(variant_options, unmatched_ids) if variant_options
+                 else _unresolved_card_greeting(unmatched_ids))
+        return {**reply, **shop_identity,
                 "source": "chatblackshark", "products": [],
                 "image_description": "", "image_descriptions": [], "image_desc": ""}
 
