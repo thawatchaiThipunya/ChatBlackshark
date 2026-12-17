@@ -39,10 +39,13 @@ def _aliases(product: dict[str, Any]) -> list[tuple[str, ...]]:
     return list(dict.fromkeys(words for value in candidates if (words := _model_words(value))))
 
 
+_MODEL_CODE = re.compile(r"(?=[a-z0-9]*[a-z])(?=[a-z0-9]*\d)[a-z0-9]{4,}")
+
+
 def _listing_aliases(product: dict[str, Any]) -> list[tuple[str, ...]]:
     aliases = _aliases(product)
     name_words = _model_words(str(product.get("name") or ""))
-    if name_words and re.fullmatch(r"(?=[a-z0-9]*[a-z])(?=[a-z0-9]*\d)[a-z0-9]{4,}", name_words[-1]):
+    if name_words and _MODEL_CODE.fullmatch(name_words[-1]):
         aliases.append((name_words[-1],))
     return aliases
 
@@ -219,7 +222,61 @@ def match_catalog_product(listing_name: str, products: list[dict[str, Any]],
         if len(winners) == 1:
             return winners[0]
 
-    return None
+    return None if composite_listing else _unique_model_code_match(listing_name, listing_words, products)
+
+
+def _sells_several_items(listing_name: str) -> bool:
+    """True for "HA716 + AL870", "HA722 กับ ZMI AL870", "ZA302 30W / ZA651": a separator
+    followed within two words by another model code. "USB-C / USB-A" or "CE / CCC" is not."""
+    for part in re.split(r"\+|/|\sกับ\s", listing_name)[1:]:
+        if any(_MODEL_CODE.fullmatch(word) for word in _model_words(part)[:2]):
+            return True
+    return False
+
+
+def _unique_model_code_match(listing_name: str, listing_words: tuple[str, ...],
+                             products: list[dict[str, Any]]) -> str | None:
+    """A long title naming exactly one KB model code (e.g. HA716T) is that model.
+
+    Marketplace titles add Thai feature text the KB description rarely repeats,
+    so description support is not required here. The title must sell one item,
+    name one KB code, and pass the variant/accessory check.
+    """
+    if _sells_several_items(listing_name):
+        return None
+    by_code: dict[str, list[tuple[int, str]]] = {}
+    for product in products:
+        name = str(product.get("name") or "")
+        for alias in _listing_aliases(product) if name else ():
+            for index in range(len(listing_words) - len(alias) + 1):
+                if listing_words[index:index + len(alias)] != alias:
+                    continue
+                other_item = _names_other_item(listing_name, listing_words, index, index + len(alias), product)
+                for code in (word for word in alias if _MODEL_CODE.fullmatch(word)):
+                    by_code.setdefault(code, []).append((-1 if other_item else len(alias), name))
+    if len(by_code) != 1:
+        return None
+    candidates = next(iter(by_code.values()))
+    best = max(size for size, _ in candidates)
+    names = {name for size, name in candidates if size == best}
+    return next(iter(names)) if best > 0 and len(names) == 1 else None
+
+
+def model_code_candidates(listing_name: str, products: list[dict[str, Any]]) -> list[str]:
+    """KB models sharing the one model code a title names (e.g. AD1204U round/flat plug)."""
+    listing_words = _model_words(listing_name)
+    names: set[str] = set()
+    codes: set[str] = set()
+    for product in products:
+        name = str(product.get("name") or "")
+        for code in {word for word in _model_words(name) if _MODEL_CODE.fullmatch(word)}:
+            for index, word in enumerate(listing_words):
+                if word == code and not _names_other_item(listing_name, listing_words, index, index + 1, product):
+                    codes.add(code)
+                    names.add(name)
+    # "CUKTECH AD653T" and "CUKTECH AD653T (หัวชาร์จ)" are one model listed by two KB files.
+    distinct = {re.sub(r"\s*\([^)]*\)\s*$", "", name): name for name in sorted(names, reverse=True)}
+    return sorted(distinct.values()) if len(codes) == 1 and len(distinct) > 1 else []
 
 
 def match_catalog_products(listing_name: str, products: list[dict[str, Any]],

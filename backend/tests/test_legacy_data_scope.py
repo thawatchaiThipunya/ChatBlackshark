@@ -88,7 +88,8 @@ class LegacyDataScopeTests(unittest.TestCase):
             found = legacy_data.product_identities_by_ids(["12345678"], "Shop A")
 
         self.assertEqual(found, {"12345678": {"item_id": "12345678", "name": "Brand Model X"}})
-        self.assertEqual(collection.projection, {"_id": 0, "item_id": 1, "item_name": 1, "name": 1})
+        self.assertEqual(collection.projection, {"_id": 0, "item_id": 1, "item_name": 1, "name": 1,
+                                                 "model.model_id": 1, "model.model_name": 1})
 
     def test_conversation_list_never_returns_unapproved_shop(self):
         collection = Conversations([

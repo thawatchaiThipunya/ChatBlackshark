@@ -22,8 +22,9 @@ class ProductIdentityTests(unittest.TestCase):
         listing = "CUKTECH GaN3 AD1404U / AD1404T 140W จ่ายไฟ 3x USB-C / 1x USB-A"
         self.assertEqual(match_catalog_products(listing, products),
                          ["CUKTECH AD1404U", "CUKTECH AD1404T"])
+        # The slash between specifications is not a bundle; the one model code names the listing.
         self.assertEqual(match_catalog_products("CUKTECH AD1404T 2x USB-C / USB-A", products),
-                         [])
+                         ["CUKTECH AD1404T"])
 
     def test_long_marketplace_title_matches_unique_kb_model_alias(self):
         products = [{
