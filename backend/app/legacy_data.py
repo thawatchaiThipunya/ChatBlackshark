@@ -386,6 +386,7 @@ def _resolve_lazada_videos(media: list[dict[str, str]], shop_id: str) -> list[di
     for item in media:
         video_id = item.get("lazada_video_id")
         url = lazada_video.resolve_video_url(video_id, shop_id) if video_id else None
+        url = _lazada_media_url(url) if url else ""  # only hosts the downloader will fetch
         resolved.append({"url": url, "kind": "video", "fallback_url": item["url"]} if url else item)
     return resolved
 

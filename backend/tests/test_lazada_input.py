@@ -102,6 +102,11 @@ class LazadaVideoResolveTests(unittest.TestCase):
         self.assertEqual(media, [{"url": PLAYBACK, "kind": "video", "fallback_url": COVER},
                                  {"url": COVER, "kind": "image"}])
 
+    def test_resolved_url_must_pass_the_download_allowlist(self):
+        item = {"url": COVER, "kind": "image", "cover_only": "true", "lazada_video_id": "1"}
+        with patch.object(lazada_video, "resolve_video_url", return_value="https://other.alicdn.com/v.mp4"):
+            self.assertEqual(legacy_data._resolve_lazada_videos([item], "1"), [item])
+
     def test_failed_lookup_keeps_the_cover(self):
         item = {"url": COVER, "kind": "image", "cover_only": "true", "lazada_video_id": "1"}
         with patch.object(lazada_video, "resolve_video_url", return_value=None):
