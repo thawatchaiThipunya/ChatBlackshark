@@ -109,6 +109,69 @@ class ProductIdentityTests(unittest.TestCase):
 
         self.assertIsNone(match_catalog_product("Black Shark GS3 + charger bundle", products))
 
+    def test_long_title_does_not_drop_an_unknown_model_variant(self):
+        products = [{"name": "Black Shark FunCooler 4", "category": "พัดลม",
+                     "description": "พัดลมเกมมิ่ง ระบายความร้อน เย็นเร็ว RGB"}]
+        features = " พัดลมเกมมิ่ง ระบายความร้อน เย็นเร็ว RGB"
+
+        self.assertEqual(match_catalog_products("Black Shark FunCooler 4 Pro" + features, products), [])
+        self.assertEqual(match_catalog_products("Black Shark FunCooler 4" + features, products),
+                         ["Black Shark FunCooler 4"])
+        # An old ID mapping must not bring the wrong model back.
+        products[0]["item_ids"] = ["111"]
+        self.assertEqual(match_catalog_products("Black Shark FunCooler 4 Pro" + features, products, "111"), [])
+
+    def test_accessory_listing_is_not_the_watch_it_fits(self):
+        features = " GPS AMOLED ขนาด 22mm"
+        watch = {"name": "Black Shark GS3", "category": "Smart Watch", "description": "GPS AMOLED ขนาด 22mm"}
+        for title in ("Black Shark GS3 Smart Watch Strap สายนาฬิกาสำรอง", "Black Shark GS3 Magnetic Strap",
+                      "Black Shark GS3 Smartwatch Charger สายชาร์จ", "สายนาฬิกา Black Shark GS3"):
+            with self.subTest(title=title):
+                self.assertEqual(match_catalog_products(title + features, [watch]), [])
+        self.assertEqual(match_catalog_products("Black Shark GS3 สมาร์ทวอทช์" + features, [watch]),
+                         ["Black Shark GS3"])
+
+    def test_accessory_words_do_not_reject_an_accessory_or_a_feature(self):
+        strap = {"name": "Black Shark Genuine Leather", "category": "สายนาฬิกา", "description": "GPS AMOLED"}
+        self.assertEqual(match_catalog_products("Black Shark Genuine Leather Strap GPS AMOLED", [strap]),
+                         ["Black Shark Genuine Leather"])
+        earbuds = {"name": "Black Shark Rokas 3", "category": "หูฟัง", "description": "Gaming RGB"}
+        self.assertEqual(match_catalog_products("Black Shark Rokas 3 หูฟังไร้สาย เคสหมุนได้ Gaming RGB", [earbuds]),
+                         ["Black Shark Rokas 3"])
+
+    def test_variant_and_accessory_checks_keep_the_listed_product(self):
+        cases = (
+            ("ZTEC ZC321P", "pad", "ZTEC ZC321P สายชาร์จ USB-C 240W PD"),
+            ("ZTEC ZH841", "USB C Hub", "ZTEC ZH841 Mini Hub USB-C 240W PD"),
+            ("iSuper Dash Cam Lite Plus", "กล้องติดรถยนต์", "iSuper Dash Cam Lite Plus / Pro 2 USB-C 240W PD"),
+        )
+        for name, category, title in cases:
+            with self.subTest(title=title):
+                product = {"name": name, "category": category, "description": "USB-C 240W PD"}
+                self.assertEqual(match_catalog_products(title, [product]), [name])
+
+    def test_full_accessory_name_beats_the_watch_name_inside_it(self):
+        products = [
+            {"name": "Black Shark GS3", "category": "Smart Watch", "description": "GPS AMOLED"},
+            {"name": "Black Shark GS3 Smartwatch Charger", "category": "สายชาร์จ", "description": "สายชาร์จ"},
+        ]
+        self.assertEqual(match_catalog_products("Black Shark GS3 Smartwatch Charger สำหรับรุ่น GPS AMOLED", products),
+                         ["Black Shark GS3 Smartwatch Charger"])
+
+    def test_strap_for_a_longer_watch_name_is_not_the_shorter_watch(self):
+        products = [
+            {"name": "Black Shark GS3", "category": "smart watch", "description": "GPS AMOLED ซิลิโคน"},
+            {"name": "Black Shark GS3 Sport", "category": "smart watch", "description": "GPS AMOLED ซิลิโคน"},
+        ]
+        self.assertEqual(match_catalog_products("Black Shark GS3 Sport Silicone Strap GPS AMOLED ซิลิโคน", products), [])
+
+    def test_case_for_long_named_earbuds_is_not_the_earbuds(self):
+        products = [
+            {"name": "iSuper Evo Buds ANC", "category": "หูฟัง", "description": "Bluetooth ANC"},
+            {"name": "iSuper Evo Buds ANC Compact", "category": "หูฟัง", "description": "Bluetooth ANC"},
+        ]
+        self.assertEqual(match_catalog_products("เคสหูฟัง ใช้สำหรับรุ่น iSuper Evo Buds ANC Compact Bluetooth", products), [])
+
 
 if __name__ == "__main__":
     unittest.main()

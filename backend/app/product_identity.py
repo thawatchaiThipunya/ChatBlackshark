@@ -12,6 +12,15 @@ _GENERIC_PHRASES = (
 )
 _SKU_CAPACITY = re.compile(r"\b\d+\s*/\s*\d+\s*(?:gb|tb)\b", re.I)
 _WORD = re.compile(r"[a-z0-9]+|[\u0e00-\u0e7f]+", re.I)
+_VARIANT_WORDS = {"pro", "max", "ultra", "plus", "lite", "neo"}
+# English word beside the model name, Thai word that starts the accessory's own name, and the
+# name/category of products that may carry those words. Chargers are only checked against watches.
+_ACCESSORIES = (
+    (re.compile(r"strap|band"), re.compile(r"สายนาฬิกา"), re.compile(r"strap|band|สายนาฬิกา|สายรัด", re.I)),
+    (re.compile(r"charger"), re.compile(r"สายชาร์จ|แท่นชาร์จ"), re.compile(r"^(?!.*watch)|charg|ชาร์จ", re.I)),
+    (re.compile(r"case"), re.compile(r"เคส"), re.compile(r"case|เคส", re.I)),
+    (re.compile(r"film"), re.compile(r"ฟิล์ม"), re.compile(r"film|ฟิล์ม", re.I)),
+)
 
 
 def _model_words(value: str) -> tuple[str, ...]:
@@ -47,6 +56,21 @@ def _contains_catalog_alias(listing_words: tuple[str, ...], products: list[dict[
         for product in products
         for alias in _aliases(product)
     )
+
+
+def _names_other_item(listing_name: str, words: tuple[str, ...], start: int, end: int,
+                      product: dict[str, Any]) -> bool:
+    """True when the words around a model name sell a different variant or its accessory."""
+    if words[end:end + 1] and words[end] in _VARIANT_WORDS and not re.search(
+            rf"{re.escape(words[end - 1])}\s*/\s*{words[end]}\b", listing_name, re.I):
+        return True
+    if not product.get("category"):
+        return False
+    identity = f"{product.get('name') or ''} {product['category']}"
+    return any(not own.search(identity) and (
+        any(english.fullmatch(word) for word in words[end:end + 2])
+        or any(thai.match(word) for word in (*words[:start], *words[end:end + 1])))
+        for english, thai, own in _ACCESSORIES)
 
 
 def _is_composite_listing(listing_name: str, products: list[dict[str, Any]]) -> bool:
@@ -155,7 +179,27 @@ def match_catalog_product(listing_name: str, products: list[dict[str, Any]],
             longest_alias = max(contained_aliases, key=len)
             start = next(index for index in range(len(listing_words) - len(longest_alias) + 1)
                          if listing_words[index:index + len(longest_alias)] == longest_alias)
-            remaining = listing_words[:start] + listing_words[start + len(longest_alias):]
+            end = start + len(longest_alias)
+            # The full name of another KB product around this one is the listing's real identity.
+            covering = [(len(alias), other, index) for other in products if other.get("name")
+                        for alias in _aliases(other) if len(alias) > len(longest_alias)
+                        for index in range(max(0, end - len(alias)), start + 1)
+                        if listing_words[index:index + len(alias)] == alias]
+            longer = [(size, other) for size, other, index in covering
+                      if not _names_other_item(listing_name, listing_words, index, index + size, other)]
+            if covering and not longer:
+                continue
+            if longer:
+                size = max(length for length, _ in longer)
+                longer_products = {str(other["name"]): other for length, other in longer if length == size}
+                if len(longer_products) > 1:
+                    continue
+                # Its whole name is written in the title, so no description support is needed.
+                supported_title_matches.append((next(iter(longer_products)), size, size, 1.0))
+                continue
+            elif _names_other_item(listing_name, listing_words, start, end, product):
+                continue
+            remaining = listing_words[:start] + listing_words[end:]
             description_words = set(_model_words(str(product.get("description") or "")))
             remaining_words = set(remaining)
             supported_words = remaining_words & description_words
