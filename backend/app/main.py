@@ -593,7 +593,7 @@ def _trusted_media_url(value: str) -> bool:
     try:
         parsed = urlparse(value)
         host = (parsed.hostname or "").lower().rstrip(".")
-        trusted = host in legacy_data.TIKTOK_MEDIA_HOSTS | legacy_data.LAZADA_MEDIA_HOSTS or host.endswith(".supabase.co") or host.endswith(".susercontent.com") or host in {
+        trusted = host in legacy_data.TIKTOK_MEDIA_HOSTS or legacy_data.lazada_media_host(host) or host.endswith(".supabase.co") or host.endswith(".susercontent.com") or host in {
             "cf.shopee.co.th", "img.sp.mms.shopee.sg", "down-th.img.susercontent.com",
             "down-vn.img.susercontent.com", "down-sg.img.susercontent.com",
             "deo.shopeemobile.com",
@@ -795,6 +795,12 @@ def _answer_scoped_legacy_message(request: TicketAnswerRequest, scope: dict[str,
         raise HTTPException(status_code=404, detail="conversation_not_found_for_shop")
     legacy_shop_name = str(conversation.get("legacy_shop_name") or "")
     event = message["event"]
+    if event.message_type == "seller_broadcast":
+        # The shop's own broadcast mirrored as role=user; the console skips source=no_reply.
+        return {"status": "no_reply", "bot_status": "no_reply", "source": "no_reply", "intent": "platform_event",
+                "reason": "seller_broadcast", "answer": "", "handoff_required": False,
+                "conversation_id": request.conversation_id, "message_id": request.message_id,
+                "history_pair_count": 0, "image_description": "", "product_cards": [], "sources": []}
     references = card_references(event)
     current_card_ids = [item_id for item_id, _ in references if item_id]
     is_product_card_event = bool(references) or event.message_type in {"item", "variation_card"}
@@ -1116,7 +1122,8 @@ def legacy_engine_answer(request: LegacyEngineAnswerRequest,
                          authorization: str | None = Header(default=None)) -> dict[str, Any]:
     _authorize_engine_request(authorization)
     reply = _answer_legacy_message(request)
-    return {**reply, "source": "chatblackshark", "products": reply.get("product_cards") or [],
+    source = "no_reply" if reply.get("source") == "no_reply" else "chatblackshark"
+    return {**reply, "source": source, "products": reply.get("product_cards") or [],
             "image_desc": reply.get("image_description") or "", "request_id": request.request_id}
 
 

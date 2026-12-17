@@ -16,6 +16,7 @@ from urllib.request import Request, urlopen
 from pymongo import MongoClient, DESCENDING
 from pymongo.errors import PyMongoError
 
+from . import lazada_video
 from .chat_inputs import NormalizedChatInput, card_references, normalize_chat_input
 from .history_context import ORDER_EVIDENCE, asks_for_evidence, requested_case_details
 
@@ -30,7 +31,16 @@ TIKTOK_MEDIA_HOSTS = frozenset({
     "p16-oec-general.tiktokcdn.com", "p16-common-sign.tiktokcdn.com", "p19-common-sign.tiktokcdn.com",
     "v16m-default.tiktokcdn.com",
 })
-LAZADA_MEDIA_HOSTS = frozenset({"th-live-01.slatic.net", "laz-img-sg.alicdn.com", "laz-img-cdn.alicdn.com"})
+LAZADA_MEDIA_HOSTS = frozenset({
+    "th-live-01.slatic.net", "laz-img-sg.alicdn.com", "laz-img-cdn.alicdn.com", "cloud.video.lazada.com",
+    # Lazada IM keeps customer uploads in these OSS buckets; other buckets on aliyuncs.com are not Lazada's.
+    "lzd-social-img.oss-ap-southeast-1.aliyuncs.com", "lzd-staging-th-im-m.oss-ap-southeast-1.aliyuncs.com",
+})
+LAZADA_MEDIA_SUFFIXES = (".slatic.net", ".lazcdn.com")
+
+
+def lazada_media_host(host: str) -> bool:
+    return host in LAZADA_MEDIA_HOSTS or host.endswith(LAZADA_MEDIA_SUFFIXES)
 
 
 def _client(kind: str) -> MongoClient:
@@ -207,7 +217,7 @@ def _trusted_media_url(url: str) -> bool:
     try:
         parsed = urlparse(url)
         host = (parsed.hostname or "").lower().rstrip(".")
-        allowed = host in TIKTOK_MEDIA_HOSTS | LAZADA_MEDIA_HOSTS or host.endswith(".supabase.co") or host.endswith(".susercontent.com") or host in {
+        allowed = host in TIKTOK_MEDIA_HOSTS or lazada_media_host(host) or host.endswith(".supabase.co") or host.endswith(".susercontent.com") or host in {
             "cf.shopee.co.th", "img.sp.mms.shopee.sg", "deo.shopeemobile.com",
         }
         return parsed.scheme == "https" and allowed and not parsed.username and not parsed.password and parsed.port in (None, 443)
@@ -304,11 +314,31 @@ def _resolve_shopee_sticker_extension(package_id: str, sticker_id: str, region: 
         return None
 
 
+def _lazada_media_url(value: Any) -> str:
+    """Lazada stores some customer uploads as http:// on HTTPS-capable hosts; upgrade those, keep the rest strict."""
+    if not isinstance(value, str) or len(value) > 8192:
+        return ""
+    try:
+        parsed = urlparse(value)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        port = parsed.port
+    except ValueError:
+        return ""
+    if parsed.scheme == "http" and lazada_media_host(host) and port is None \
+            and not parsed.username and not parsed.password:
+        value = parsed._replace(scheme="https").geturl()
+    return value if _trusted_media_url(value) else ""
+
+
 def _lazada_message_event(payload: dict[str, Any], fallback_text: str) -> tuple[NormalizedChatInput, dict[str, Any]] | None:
     data = payload.get("data")
     source = data if isinstance(data, dict) and "template_id" in data else payload
     template = str(source.get("template_id") or "")
-    kind = {"1": "text", "3": "image", "6": "video", "10006": "item", "10007": "order"}.get(template)
+    if template == "200016":
+        # "Seller Engagement": the shop's own broadcast, mirrored with role=user. Never a customer turn.
+        return NormalizedChatInput("seller_broadcast", ""), {"media": []}
+    kind = {"1": "text", "3": "image", "4": "sticker", "6": "video",
+            "10006": "item", "10007": "order"}.get(template)
     if not kind:
         return None
     content = source.get("content")
@@ -318,14 +348,46 @@ def _lazada_message_event(payload: dict[str, Any], fallback_text: str) -> tuple[
         except (ValueError, RecursionError):
             content = {"txt": content} if kind == "text" else {}
     fields = {**source, **(content if isinstance(content, dict) else {})}
-    text = str(fields.get("txt") or fields.get("text") or (fallback_text if kind == "text" else ""))[:1000]
-    event = normalize_chat_input({"message_type": kind, "content": {
-        "text": text, "item_id": fields.get("item_id"), "item_name": fields.get("item_name"),
-        "order_sn": fields.get("order_id"),
-    }})
-    url = fields.get("img_url" if kind == "image" else "video_url") or fields.get("url")
-    media = [{"url": url, "kind": kind}] if kind in {"image", "video"} and isinstance(url, str) and len(url) <= 8192 and _trusted_media_url(url) else []
-    return event, {"media": media}
+
+    def first(*keys: str) -> Any:
+        return next((fields[key] for key in keys if fields.get(key) not in (None, "")), None)
+
+    text = str(first("txt", "text") or (fallback_text if kind == "text" else ""))[:1000]
+    if kind == "item":
+        event = normalize_chat_input({"message_type": "item", "content": {
+            "text": "", "item_id": first("item_id", "itemId"), "item_name": first("item_name", "itemName", "title")}})
+        return event, {"media": []}
+    if kind == "order":
+        event = normalize_chat_input({"message_type": "order", "content": {
+            "text": "", "order_sn": first("order_id", "orderId")}})
+        return event, {"media": []}
+    if kind == "text":
+        return NormalizedChatInput("text" if text else "unknown", text), {"media": []}
+    image = _lazada_media_url(first("img_url", "imgUrl", "url") if kind != "video" else first("img_url", "imgUrl"))
+    if kind == "video":
+        clip = _lazada_media_url(first("video_url", "videoUrl"))
+        video_id = str(first("video_id", "videoId") or "").strip()
+        if clip:
+            media = [{"url": clip, "kind": "video", **({"fallback_url": image} if image else {})}]
+        elif image:
+            # No playback URL in IM history: keep the cover now, resolve the clip later by video ID.
+            media = [{"url": image, "kind": "image", "cover_only": "true",
+                      **({"lazada_video_id": video_id} if video_id.isdigit() else {})}]
+        else:
+            media = []
+        return NormalizedChatInput("video", ""), {"media": media}
+    media = [{"url": image, "kind": "image"}] if image else []
+    return NormalizedChatInput(kind, text if kind == "sticker" else ""), {"media": media}
+
+
+def _resolve_lazada_videos(media: list[dict[str, str]], shop_id: str) -> list[dict[str, str]]:
+    """Swap a Lazada video cover for the playable clip when the lookup is on; keep the cover as fallback."""
+    resolved = []
+    for item in media:
+        video_id = item.get("lazada_video_id")
+        url = lazada_video.resolve_video_url(video_id, shop_id) if video_id else None
+        resolved.append({"url": url, "kind": "video", "fallback_url": item["url"]} if url else item)
+    return resolved
 
 
 def _tiktok_message_event(payload: dict[str, Any], fallback_text: str) -> tuple[NormalizedChatInput, dict[str, Any]] | None:
@@ -660,6 +722,7 @@ def _format_message(row: dict[str, Any], shop_name: str, products: dict[str, dic
     is_user = role == "user" or direction == "in"
     event, media_payload = _message_event(row.get("raw_payload"), str(row.get("text") or ""), platform=platform)
     event, media_payload["media"] = _expand_bundle(event, media_payload["media"], conversation_id, shop_id, platform)
+    is_user = is_user and event.message_type != "seller_broadcast"
     item_ids = list(event.item_ids)
     cards = [products[item_id] for item_id in item_ids if item_id in products]
     shadow_rows = shadows_by_inbound.get(message_id, [])
@@ -759,6 +822,8 @@ def get_inbound_message(conversation_id: str, message_id: str, shop_id: str,
                         for member in rows:
                             child, child_payload = _message_event(
                                 member.get("raw_payload"), str(member.get("text") or ""), platform=platform)
+                            if child.message_type == "seller_broadcast":
+                                continue
                             child, child_media = _expand_bundle(child, child_payload["media"], conversation_id, shop_id, platform)
                             children.append(child)
                             media.update((item["url"], item) for item in child_media)
@@ -779,6 +844,8 @@ def get_inbound_message(conversation_id: str, message_id: str, shop_id: str,
                         history_before_id = str(rows[0].get("message_id") or message_id)
         except (PyMongoError, RuntimeError) as exc:
             logger.warning("active_batch_read_failed type=%s", type(exc).__name__)
+    if platform == "lazada":
+        media_payload["media"] = _resolve_lazada_videos(media_payload["media"], shop_id)
     return {**row, "created_timestamp": _dt(row.get("created_timestamp")), "history_before": history_before,
             "history_before_id": history_before_id,
             "event": event, "media": media_payload["media"],
@@ -811,6 +878,8 @@ def history_for_conversation(conversation_id: str, shop_id: str, platform: str,
         direction = str(row.get("direction") or "")
         if role == "user" or direction == "in":
             event, media = _message_event(row.get("raw_payload"), str(row.get("text") or ""), platform=platform)
+            if event.message_type == "seller_broadcast":
+                continue
             event, media["media"] = _expand_bundle(event, media["media"], conversation_id, shop_id, platform)
             item_ids = list(event.item_ids)
             cards = [{"item_id": item_id, "name": name} for item_id, name in card_references(event)]
