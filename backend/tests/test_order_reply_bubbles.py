@@ -48,3 +48,4 @@ def test_unknown_delivery_time_keeps_the_status_and_hands_off_in_a_second_bubble
     assert extra == DELIVERY_TIME_STAFF_BUBBLE
     assert reply["handoff_mock"] is True
     assert reply["handoff_reason"] == "delivery_time_unverified"
+    assert reply["answered_part"] == status_bubble

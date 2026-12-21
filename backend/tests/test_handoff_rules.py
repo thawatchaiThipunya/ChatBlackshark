@@ -30,6 +30,7 @@ def test_missing_fact_keeps_the_related_documented_fact_and_goes_to_staff():
     assert reply["handoff_required"] is True
     assert reply["handoff_reason"] == "insufficient_shop_evidence"
     assert "21 วัน" in reply["answer"]
+    assert reply["answered_part"] == reply["answer"]
 
 
 def test_missing_fact_with_nothing_supported_uses_the_staff_handoff_reply():
@@ -38,6 +39,7 @@ def test_missing_fact_with_nothing_supported_uses_the_staff_handoff_reply():
         {"answer": "", "handoff_reason": "insufficient_shop_evidence"})).answer("GS3 ประกัน 2 ปีใช่ไหม")
     assert reply["status"] == "handoff_mock"
     assert reply["handoff_reason"] == "insufficient_shop_evidence"
+    assert "answered_part" not in reply
 
 
 def test_every_intent_gets_the_same_missing_fact_rule():
@@ -79,6 +81,7 @@ def test_answerable_part_is_answered_and_each_staff_request_gets_its_own_bubble(
     assert parts[-1] == DIRECT_HANDOFF["tax_invoice_request"][1]
     assert reply["handoff_required"] is True
     assert reply["handoff_reason"] == "tax_invoice_requested"
+    assert reply["answered_part"] == parts[0]
     draft = next(prompt for prompt in prompts if "Return ONLY JSON with keys answer and handoff_reason" in prompt)
     assert 'STAFF_HANDLED: ["tax_invoice_request"]' in draft
 
@@ -88,12 +91,22 @@ def test_staff_request_equal_to_the_intent_is_not_repeated():
         "ขอใบกำกับภาษีครับ")
     assert reply["handoff_reason"] == "tax_invoice_requested"
     assert "|||" not in reply["answer"]
+    assert "answered_part" not in reply
 
 
 def test_changing_a_placed_order_goes_to_staff():
     reply = engine(planner({"intent": "order_change"})).answer("อยากชำระเงินเลย ไม่อยากเก็บปลายทาง")
     assert reply["handoff_reason"] == "order_change_requested"
     assert "เจ้าหน้าที่" in reply["answer"]
+    assert "answered_part" not in reply
+
+
+def test_intent_rule_classifies_requests_by_the_action_needed():
+    prompts = []
+    engine(planner({"intent": "order_change"}, prompts=prompts)).answer("อยากชำระเงินเลย ไม่อยากเก็บปลายทาง")
+    intent_prompt = next(prompt for prompt in prompts if "Return ONLY JSON with keys: intent" in prompt)
+    assert "Classify a request by what must happen, not by its topic" in intent_prompt
+    assert "even when the order itself is not shown in the chat" in intent_prompt
 
 
 def test_a_reported_fault_without_a_claim_request_is_troubleshooting_first():
