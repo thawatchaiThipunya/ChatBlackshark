@@ -1164,10 +1164,10 @@ class IntentFlowTests(unittest.TestCase):
         result = self.engine([{"name": "Model A", "description": "หน้าจอ AMOLED", "source": {}}], generate).answer(
             "จอ Model A รีเฟรชเรตกี่ Hz")
 
-        self.assertEqual(result["status"], "handoff_mock")
-        self.assertEqual(result["reason"], "insufficient_shop_evidence")
+        # The missing fact goes to staff while the drafted reply tells the customer what is missing.
+        self.assertTrue(result["handoff_required"])
         self.assertEqual(result["handoff_reason"], "insufficient_shop_evidence")
-        self.assertIn("หลักฐาน", result["handoff_explanation"])
+        self.assertEqual(result["answer"], "ยังไม่พบข้อมูลรีเฟรชเรตในเอกสารร้านครับ")
 
     def test_answer_review_cannot_turn_a_supported_answer_into_handoff(self):
         prompts = []
@@ -1231,7 +1231,7 @@ class IntentFlowTests(unittest.TestCase):
         self.assertEqual(result["status"], "handoff_mock")
         self.assertEqual(result["reason"], "clarification_unresolved")
         self.assertEqual(result["handoff_reason"], "clarification_unresolved")
-        self.assertIn("รุ่น", result["handoff_explanation"])
+        self.assertIn("ถามข้อมูล", result["handoff_explanation"])
         self.assertEqual(len(prompts), 1)
 
     def test_store_support_handoff_keeps_canonical_intent_and_records_case(self):
@@ -1426,9 +1426,8 @@ class IntentFlowTests(unittest.TestCase):
         result = self.engine([{"name": "PureLoop", "description": "สีดำ Bluetooth 5.3", "source": {}}],
                              generate).answer("PureLoop เชื่อมต่อไม่ได้ทำอย่างไร")
 
-        self.assertEqual(result["status"], "handoff_mock")
-        self.assertEqual(result["reason"], "insufficient_shop_evidence")
-        self.assertTrue(result["handoff_mock"])
+        self.assertTrue(result["handoff_required"])
+        self.assertEqual(result["handoff_reason"], "insufficient_shop_evidence")
         self.assertEqual(len(prompts), 2, "the model must inspect product guidance before deciding that none exists")
 
     def test_short_followup_reuses_recent_guidance_instead_of_repeating_it(self):
@@ -1482,7 +1481,7 @@ class IntentFlowTests(unittest.TestCase):
             return "ดูเหมือนกำลังซ้อมกีตาร์อยู่เลยครับ"
         result = self.engine([], generate).answer("ช่วยดูภาพหน่อย", vision_evidence=["ภาพเป็นแท็บกีตาร์"])
         self.assertEqual(result["status"], "answered")
-        self.assertIn("react naturally to its subject", prompts[-1])
+        self.assertIn("Never answer by describing the image back to the customer", prompts[-1])
         self.assertIn("do not force a sales pitch", prompts[-1])
 
     def test_swimming_followup_uses_full_product_evidence_and_direct_answer(self):

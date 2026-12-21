@@ -43,3 +43,10 @@ test('renders comparison table when provider escapes pipes and line endings', ()
       ['แบตเตอรี่ใช้งานทั่วไป', 'สูงสุด 21 วัน', 'สูงสุด 18 วัน']],
   }]);
 });
+
+test('splits separate bubbles on a ||| line', () => {
+  assert.deepEqual(parseChatAnswer('สถานะ: รอจัดส่ง\n|||\nตรวจสอบได้ในแอปครับ'), [
+    { type: 'text', text: 'สถานะ: รอจัดส่ง' },
+    { type: 'text', text: 'ตรวจสอบได้ในแอปครับ' },
+  ]);
+});

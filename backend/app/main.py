@@ -957,7 +957,7 @@ def _answer_scoped_legacy_message(request: TicketAnswerRequest, scope: dict[str,
             "ตีความว่าสติกเกอร์นี้สื่ออะไร เพื่อใช้ตอบตามบริบท" if event.message_type == "sticker" else question)
         if active_text:
             media = [*media, *previous_media]
-        vision_descriptions = ([] if event.message_type == "sticker" and history
+        vision_descriptions = ([] if event.message_type == "sticker"
                                else _describe_legacy_media(media, vision_question))
     except HTTPException:
         raise
@@ -1052,6 +1052,8 @@ def _answer_scoped_legacy_message(request: TicketAnswerRequest, scope: dict[str,
             intent_hint=("card_followup" if card_only
                          else "order_card" if event.message_type == "order" and not active_text
                          else "sticker" if event.message_type == "sticker"
+                         else "video_received" if not active_text and (
+                             event.message_type == "video" or any(item.get("kind") == "video" for item in media))
                          else "media_received" if (media or event.message_type in {"image", "image_with_text", "video"}) and not active_text
                          else None), **event_options)
     except Exception as exc:
