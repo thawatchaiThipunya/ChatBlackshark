@@ -20,6 +20,12 @@ export function parseChatAnswer(answer: string): ChatAnswerBlock[] {
   };
 
   for (let index = 0; index < lines.length;) {
+    // A line holding only ||| separates two chat bubbles.
+    if (lines[index].trim() === "|||") {
+      flushText();
+      index += 1;
+      continue;
+    }
     const headers = cells(lines[index]);
     const divider = cells(lines[index + 1] || "");
     if (headers && headers.length >= 2 && divider?.length === headers.length &&

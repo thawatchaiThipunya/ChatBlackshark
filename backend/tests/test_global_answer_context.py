@@ -318,3 +318,10 @@ def test_evidence_request_is_found_in_any_of_the_sent_replies(replies):
         history = legacy_data.history_for_conversation("chat", "123", "shopee", "Shop")
     assert history[0]["pending"] is True
     assert history[0]["awaiting_order"] is True
+
+
+def test_caption_less_video_is_flagged_as_video_for_the_engine():
+    event, _ = legacy_data._message_event(payload("shopee", "image"), "", platform="shopee")
+    media = [{"url": "https://cf.shopee.co.th/file/clip.mp4", "kind": "video"}]
+    _, answer, _ = run_worker("shopee", event, media, [])
+    assert answer.call_args.kwargs["intent_hint"] == "video_received"

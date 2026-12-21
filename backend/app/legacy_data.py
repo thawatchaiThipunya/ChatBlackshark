@@ -1011,7 +1011,12 @@ def _status_label(status: Any) -> str:
             "IN_CANCEL": "กำลังดำเนินการยกเลิก", "CANCELLED": "ยกเลิกแล้ว", "TO_RETURN": "อยู่ระหว่างคืนสินค้า",
             "LOGISTICS_NOT_START": "ยังไม่เริ่มจัดส่ง", "LOGISTICS_PICKUP_DONE": "ขนส่งเข้ารับพัสดุแล้ว",
             "LOGISTICS_DELIVERY_DONE": "จัดส่งสำเร็จ", "LOGISTICS_DELIVERY_FAILED": "นำส่งไม่สำเร็จ",
-            "LOGISTICS_REQUEST_CANCELED": "ยกเลิกคำขอจัดส่ง"}.get(value, value or "ไม่ระบุ")
+            "LOGISTICS_REQUEST_CANCELED": "ยกเลิกคำขอจัดส่ง",
+            "LOGISTICS_PENDING_ARRANGE": "รอร้านนัดขนส่ง", "LOGISTICS_READY": "พร้อมให้ขนส่งเข้ารับพัสดุ",
+            "LOGISTICS_REQUEST_CREATED": "นัดขนส่งเข้ารับพัสดุแล้ว รอขนส่งเข้ารับ",
+            "LOGISTICS_PICKUP_RETRY": "ขนส่งจะเข้ารับพัสดุอีกครั้ง", "LOGISTICS_PICKUP_FAILED": "ขนส่งเข้ารับพัสดุไม่สำเร็จ",
+            "LOGISTICS_COD_REJECTED": "ปฏิเสธการรับพัสดุเก็บเงินปลายทาง", "LOGISTICS_LOST": "พัสดุสูญหาย",
+            "LOGISTICS_INVALID": "ข้อมูลจัดส่งไม่ถูกต้อง"}.get(value, value or "ไม่ระบุ")
 
 
 def _tracking_numbers(doc: dict[str, Any]) -> list[str]:
