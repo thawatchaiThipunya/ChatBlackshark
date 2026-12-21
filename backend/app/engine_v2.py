@@ -673,9 +673,11 @@ class GeminiAnswerer:
             "Use tax_invoice_request for all customer questions about getting a tax invoice from this shop, "
             "including whether the shop can issue one, how to get one, and requests to issue, send, or amend one. "
             "An order number, completed purchase, or explicit instruction to issue it is not required. "
-            "Use order_change when the customer wants to change something about an order already placed, such as its "
-            "payment method, address, items, or cancellation; general payment options before ordering stay store_support. "
-            "Use store_support for other general store policies and payments. "
+            "Classify a request by what must happen, not by its topic: when the customer wants something done to their own "
+            "order, use the staff-handled intent for that action, and keep informational intents for questions the shop's "
+            "policies answer. Use order_change when the customer wants their order changed or cancelled, such as how it is "
+            "paid, where it goes, or what it contains, even when the order itself is not shown in the chat. "
+            "Use store_support for general store policies, such as which payment methods the shop accepts. "
             "Use warranty_info for coverage or duration inquiries without a current claim or incident. "
             "When the customer describes a fault their item has now and asks whether the warranty covers it, use "
             "troubleshooting so documented fixes come first; staff decide coverage after those fixes fail. "
@@ -1184,7 +1186,7 @@ class GeminiAnswerer:
         # Retail prices are never quoted, so the model does not get to see them.
         evidence = MONEY_AMOUNT.sub("", evidence)
         staff_note = ("STAFF_HANDLED lists other requests in this message that staff answer in a separate message; "
-                      "do not answer them or say they are unknown.\n"
+                      "leave them out of answer entirely: do not answer them, mention them, or say staff will check them.\n"
                       f"STAFF_HANDLED: {json.dumps(staff_handled)}\n" if staff_handled else "")
         try:
             persona = self.store.persona() if hasattr(self.store, "persona") else {}
@@ -1661,6 +1663,7 @@ class ProductChatEngine:
             return {**session, **handoff("repeated_bot_answer", str(reply.get("intent") or "store_support")),
                     "answer": "ขอให้เจ้าหน้าที่ช่วยตรวจสอบและตอบคำถามนี้ต่อให้นะครับ"}
         staff_requests = [value for value in plan.get("staff_requests") or [] if value in DIRECT_HANDOFF]
+        answered_part = answer
         if staff_requests and reply.get("status") in {"answered", "need_model"}:
             answer = join_bubbles(answer, *(DIRECT_HANDOFF[value][1] for value in staff_requests))
             if not reply.get("handoff_required"):
@@ -1668,6 +1671,9 @@ class ProductChatEngine:
                 reply.update({"handoff_required": True, "handoff_reason": code,
                               "handoff_explanation": describe_handoff_reason(code)})
         reply["answer"] = answer
+        # What the bot answered itself, without staff messages, so a handoff reply can keep it.
+        if reply.get("handoff_required") and reply.get("status") in {"answered", "need_model"} and answered_part:
+            reply["answered_part"] = answered_part
         for key in ("products", "product_cards"):
             if isinstance(reply.get(key), list):
                 reply[key] = [{k: v for k, v in card.items() if not re.search(
@@ -2555,7 +2561,7 @@ class ProductChatEngine:
             delivered = bool(order.get("delivered_at")) or raw_status in DELIVERED_STATUSES or logistics_raw in DELIVERED_STATUSES
             if delivery_time_unverified:
                 return finish({**handoff("delivery_time_unverified", intent), "sources": sources,
-                               "answer": join_bubbles(answer, DELIVERY_TIME_STAFF_BUBBLE),
+                               "answer": join_bubbles(answer, DELIVERY_TIME_STAFF_BUBBLE), "answered_part": answer,
                                "session_id": session_id})
             if active_shop["platform"] == "shopee" and not delivered:
                 answer = join_bubbles(answer, SHOPEE_TRACKING_BUBBLE)
