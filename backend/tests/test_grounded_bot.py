@@ -1298,6 +1298,62 @@ class IntentFlowTests(unittest.TestCase):
         self.assertEqual(answer, bullet_answer)
         self.assertFalse(any("COMPARISON TABLE REFORMAT" in prompt for prompt in prompts))
 
+    def test_comparison_format_reaches_every_answer_stage(self):
+        evidence = ("สินค้า: Black Shark GS3\nแบตเตอรี่ใช้งานทั่วไปสูงสุด 21 วัน\n\n"
+                    "สินค้า: Black Shark GS3 Ultra\nแบตเตอรี่ใช้งานทั่วไปสูงสุด 18 วัน")
+        table = ("สองรุ่นต่างกันดังนี้ครับ\n\n| คุณสมบัติ | Black Shark GS3 | Black Shark GS3 Ultra |\n"
+                 "|---|---|---|\n| แบตเตอรี่ | 21 วัน | 18 วัน |\n\nถ้าเน้นแบต เลือก GS3 ครับ")
+        table_rule, prose_rule = "MUST contain one Markdown table", "without a table"
+
+        def run(**options):
+            prompts = []
+
+            def generate(key, prompt):
+                prompts.append(prompt)
+                if "Repair the answer for numeric grounding" in prompt:
+                    return json.dumps({"answer": table}, ensure_ascii=False)
+                # 99 is not in SOURCE, so the numeric repair stage runs as well.
+                return json.dumps({"answer": table.replace("18 วัน", "99 วัน")}, ensure_ascii=False)
+
+            store = FakeStore([])
+            store.runtime_config = lambda: {}
+            result = GeminiAnswerer(store, generate).answer(
+                "gs3 gs3 ultra ต่างกันยังไง", evidence, needs=["differences"],
+                product_name="Black Shark GS3 / Black Shark GS3 Ultra", **options)
+            self.assertEqual(len(prompts), 3)
+            return result, prompts
+
+        result, prompts = run(intent="comparison")
+        self.assertEqual(result, (table, "llm_grounded"))
+        self.assertTrue(all(table_rule in prompt and prose_rule not in prompt for prompt in prompts))
+
+        _, prompts = run(intent="comparison", single_point_comparison=True)
+        self.assertTrue(all(prose_rule in prompt and table_rule not in prompt for prompt in prompts))
+
+        _, prompts = run(intent="product_info")
+        self.assertFalse(any(table_rule in prompt or prose_rule in prompt for prompt in prompts))
+
+    def test_question_analysis_chooses_the_comparison_format(self):
+        products = [{"name": name, "description": "แบตเตอรี่ 21 วัน", "source": {}}
+                    for name in ("Black Shark GS3", "Black Shark GS3 Ultra")]
+        for single_point, expected in ((True, "without a table"), (False, "MUST contain one Markdown table"),
+                                       (None, "MUST contain one Markdown table")):
+            prompts = []
+
+            def generate(key, prompt):
+                prompts.append(prompt)
+                if "Return ONLY JSON with keys: intent" in prompt:
+                    return json.dumps({"intent": "comparison", "topic": "differences", "needs": ["differences"],
+                                       "product_names": [item["name"] for item in products], "unresolved": False,
+                                       **({} if single_point is None else {"single_point_comparison": single_point})})
+                return "ตามข้อมูลที่แยกตามรุ่นครับ"
+
+            with self.subTest(single_point=single_point):
+                reply = self.engine(products, generate).answer("GS3 กับ GS3 Ultra ต่างกันยังไง")
+                self.assertEqual(reply["intent"], "comparison")
+                self.assertIn("single_point_comparison is true only when", prompts[0])
+                self.assertIn(expected, prompts[-1])
+
     def test_order_status_does_not_claim_all_orders_when_selection_is_ambiguous(self):
         def generate(key, prompt):
             return json.dumps({"intent": "order_status", "topic": "delivery status", "needs": ["status"],
