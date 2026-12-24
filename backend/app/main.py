@@ -598,7 +598,7 @@ def _trusted_media_url(value: str) -> bool:
         trusted = host in legacy_data.TIKTOK_MEDIA_HOSTS or legacy_data.lazada_media_host(host) or host.endswith(".supabase.co") or host.endswith(".susercontent.com") or host in {
             "cf.shopee.co.th", "img.sp.mms.shopee.sg", "down-th.img.susercontent.com",
             "down-vn.img.susercontent.com", "down-sg.img.susercontent.com",
-            "deo.shopeemobile.com", "chat.digital.in.th",
+            "deo.shopeemobile.com",
         }
         return parsed.scheme == "https" and trusted and not parsed.username and not parsed.password and parsed.port in (None, 443)
     except ValueError:
@@ -614,6 +614,8 @@ class _TrustedMediaRedirect(urllib.request.HTTPRedirectHandler):
 
 def _download_legacy_media(item: dict[str, str]) -> tuple[bytes, str]:
     url = str(item.get("url") or "")
+    if upload := legacy_data.test_chat_upload(url):
+        return upload
     if not _trusted_media_url(url):
         raise ValueError("untrusted_media_host")
     request = urllib.request.Request(url, headers={"User-Agent": "BlackSharkSupport/1.0"})
