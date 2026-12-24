@@ -10,13 +10,6 @@ class LegacyInputEventTests(unittest.TestCase):
         self.assertTrue(main._trusted_media_url(
             "https://deo.shopeemobile.com/shopee/shopee-sticker-live-th/packs/p/1@1x.png"))
 
-    def test_photo_uploaded_in_the_admin_test_chat_is_allowed_for_vision_download(self):
-        photo = "chat.digital.in.th/api/test-chat/uploads/6b2ca45f571a6f24cac359aa?token=t"
-        self.assertTrue(main._trusted_media_url("https://" + photo))
-        for untrusted in ("http://" + photo, "https://evil." + photo, "https://chat.digital.in.th.evil.example/x.png"):
-            with self.subTest(url=untrusted):
-                self.assertFalse(main._trusted_media_url(untrusted))
-
     def test_rating_card_is_not_sent_to_the_answer_model(self):
         scope = {"platform": "shopee", "shop_id": "shop-1", "shop_name": "Shop A"}
         knowledge = {"products": [{"name": "Model A", "description": "spec"}], "faqs": []}

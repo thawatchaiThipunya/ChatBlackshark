@@ -1048,7 +1048,8 @@ class GeminiAnswerer:
     def select_products(self, question: str, needs: list[str],
                         products: list[dict[str, Any]], *,
                         charging_target: dict[str, str] | None = None) -> tuple[list[str] | None, str]:
-        fact_limit = 4000 if len(products) <= 10 else 1800 if len(products) <= 20 else 1000
+        # Share one prompt budget: compatibility lists often sit at the end of a long description.
+        fact_limit = max(1000, 40000 // max(1, len(products)))
         catalog = [{"name": item["name"], "category": item.get("category"),
                     "facts": str(item.get("description") or "")[:fact_limit]}
                    for item in products]

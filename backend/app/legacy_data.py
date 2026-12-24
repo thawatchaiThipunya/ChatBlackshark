@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
+from bson import ObjectId
 from pymongo import MongoClient, DESCENDING
 from pymongo.errors import PyMongoError
 
@@ -149,6 +150,20 @@ def _conversation_collection():
 
 def _shadow_collection():
     return _collection(_admin_db(), "LEGACY_SHADOW_REPLIES_COLLECTION", "shadow_replies")
+
+
+def test_chat_upload(url: str) -> tuple[bytes, str] | None:
+    """Read a file uploaded in the admin Test Chat, which may run where the bot cannot reach it."""
+    match = re.fullmatch(r"/api/test-chat/uploads/([a-f0-9]{24})", urlparse(url).path)
+    if not match:
+        return None
+    try:
+        upload = _admin_db()["test_chat_uploads"].find_one({"_id": ObjectId(match.group(1))})
+    except PyMongoError as exc:
+        raise ValueError("test_chat_upload_unavailable") from exc
+    if not upload:
+        raise ValueError("test_chat_upload_not_found")
+    return bytes(upload["data"]), str(upload["contentType"])
 
 
 _PRODUCT_COLLECTIONS = {
