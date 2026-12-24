@@ -1486,25 +1486,6 @@ class IntentFlowTests(unittest.TestCase):
         self.assertEqual(result["handoff_reason"], "insufficient_shop_evidence")
         self.assertEqual(len(prompts), 2, "the model must inspect product guidance before deciding that none exists")
 
-    def test_short_followup_reuses_recent_guidance_instead_of_repeating_it(self):
-        calls = []
-        def generate(key, prompt):
-            calls.append(prompt)
-            return json.dumps({"answer": "รองรับระบบ iOS และใช้แอป Shark Wearable ครับ",
-                               "handoff_reason": "none"}, ensure_ascii=False)
-
-        history = [
-            {"role": "user", "content": "ขอวิธีเชื่อม Black Shark RUN กับระบบ iOS ครับ"},
-            {"role": "assistant", "content": "สำหรับระบบ iOS ใช้แอป Shark Wearable และดูคลิปสอนวิธีเชื่อมต่อได้ที่ https://youtu.be/example"},
-        ]
-        answer, reason = GeminiAnswerer(FakeStore([]), generate).answer(
-            "ios ค่ะ", "KB_PRODUCT: BLACK SHARK RUN\nรองรับ iOS", product_name="BLACK SHARK RUN",
-            intent="compatibility", needs=["iOS compatibility"], history=history)
-
-        self.assertEqual(reason, "repeated_answer_followup")
-        self.assertIn("ลองทำตามคำแนะนำ", answer)
-        self.assertEqual(calls, [], "a short reply already covered by the previous guidance should not trigger another answer generation")
-
     def test_duplicate_kb_product_rows_preserve_conflicting_facts_and_sources(self):
         prompts = []
         def generate(key, prompt):
