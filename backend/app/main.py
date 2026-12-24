@@ -596,7 +596,7 @@ def _trusted_media_url(value: str) -> bool:
         trusted = host in legacy_data.TIKTOK_MEDIA_HOSTS or legacy_data.lazada_media_host(host) or host.endswith(".supabase.co") or host.endswith(".susercontent.com") or host in {
             "cf.shopee.co.th", "img.sp.mms.shopee.sg", "down-th.img.susercontent.com",
             "down-vn.img.susercontent.com", "down-sg.img.susercontent.com",
-            "deo.shopeemobile.com",
+            "deo.shopeemobile.com", "chat.digital.in.th",
         }
         return parsed.scheme == "https" and trusted and not parsed.username and not parsed.password and parsed.port in (None, 443)
     except ValueError:
