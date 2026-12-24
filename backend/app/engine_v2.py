@@ -372,29 +372,32 @@ def _safe_history(history: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     return result
 
 
-def _faq_products(faq: dict[str, Any], products: dict[str, dict[str, Any]], *,
-                  match_category_aliases: bool = False) -> list[str]:
-    label = re.sub(r"\s+", " ", str(faq.get("model_name") or "").casefold()).strip()
-    matched: set[str] = set()
-    for segment in re.split(r"[,，;；|\n]+", label):
-        candidates = []
-        for name in products:
-            normalized_name = re.sub(r"\s+", " ", str(name).casefold()).strip()
-            if match_category_aliases and normalized_name:
-                category = re.sub(r"\s+", " ", str(products[name].get("category") or "").casefold()).strip()
-                if category:
-                    suffix = f" ({category})"
-                    base_name = normalized_name.removesuffix(suffix)
-                    if segment.strip() in (base_name, base_name + suffix):
-                        matched.add(name)
-            if normalized_name and re.search(
-                    rf"(?<![\w]){re.escape(normalized_name)}(?![\w])", segment):
-                candidates.append(name)
-        if candidates:
-            longest = max(len(re.sub(r"\s+", " ", name).strip()) for name in candidates)
-            matched.update(name for name in candidates
-                           if len(re.sub(r"\s+", " ", name).strip()) == longest)
-    return [name for name in products if name in matched]
+def _products_by_faq_label(faqs: list[dict[str, Any]], products: dict[str, dict[str, Any]], *,
+                           match_category_aliases: bool = False) -> dict[str, list[str]]:
+    """Match each distinct FAQ model label to the products it names, once per label."""
+    known = []
+    for name, product in products.items():
+        normalized_name = re.sub(r"\s+", " ", str(name).casefold()).strip()
+        if not normalized_name:
+            continue
+        category = re.sub(r"\s+", " ", str(product.get("category") or "").casefold()).strip()
+        suffix = f" ({category})"
+        base_name = normalized_name.removesuffix(suffix)
+        aliases = (base_name, base_name + suffix) if match_category_aliases and category else ()
+        known.append((name, normalized_name, aliases, len(re.sub(r"\s+", " ", name).strip())))
+    matches: dict[str, list[str]] = {}
+    for model_name in {str(faq.get("model_name") or "") for faq in faqs}:
+        label = re.sub(r"\s+", " ", model_name.casefold()).strip()
+        matched: set[str] = set()
+        for segment in re.split(r"[,，;；|\n]+", label):
+            matched.update(name for name, _, aliases, _ in known if segment.strip() in aliases)
+            candidates = [(name, length) for name, normalized_name, _, length in known
+                          if normalized_name in segment and re.search(
+                              rf"(?<![\w]){re.escape(normalized_name)}(?![\w])", segment)]
+            longest = max((length for _, length in candidates), default=0)
+            matched.update(name for name, length in candidates if length == longest)
+        matches[model_name] = [name for name in products if name in matched]
+    return matches
 
 
 def _product_sources(product: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2003,11 +2006,11 @@ class ProductChatEngine:
         direct_product_question = intent == "compatibility" or (
             intent == "product_info" and plan.get("faq_question") is not True)
         faq_intents = {"troubleshooting", "store_support", "warranty_info", "product_info", "compatibility"}
-        relevant_faqs = ([faq for faq in data.get("faqs", [])
-                          if (any(name in names for name in _faq_products(
-                              faq, catalog, match_category_aliases=direct_product_question))
-                              or (intent == "store_support" and not str(faq.get("model_name") or "").strip()))]
-                         if intent in faq_intents else [])
+        candidate_faqs = data.get("faqs", []) if intent in faq_intents else []
+        faq_matches = _products_by_faq_label(candidate_faqs, catalog, match_category_aliases=direct_product_question)
+        relevant_faqs = [faq for faq in candidate_faqs
+                         if (any(name in names for name in faq_matches[str(faq.get("model_name") or "")])
+                             or (intent == "store_support" and not str(faq.get("model_name") or "").strip()))]
         faq_variant_labels: list[str] = []
         faq_variant_sources: list[tuple[str, dict[str, Any]]] = []
         unique_faqs: list[dict[str, Any]] = []
@@ -2560,8 +2563,9 @@ class ProductChatEngine:
                 search_products = {item["name"]: catalog[item["name"]] for item in candidates}
                 if needs and search_products and data.get("faqs"):
                     faq_groups = {}
+                    search_matches = _products_by_faq_label(data["faqs"], search_products, match_category_aliases=True)
                     for faq in data["faqs"]:
-                        matched_names = _faq_products(faq, search_products, match_category_aliases=True)
+                        matched_names = search_matches[str(faq.get("model_name") or "")]
                         if matched_names:
                             key = (str(faq.get("question") or ""), str(faq.get("answer") or ""))
                             faq_groups.setdefault(key, []).append((faq, matched_names))
@@ -2702,8 +2706,9 @@ class ProductChatEngine:
         related_listings = []
         if intent == "compatibility" and not card_context:
             documented_products = [item for item in inventory_catalog if item.get("category")]
-            selected_aliases = {alias for name in names for alias in _faq_products(
-                {"model_name": name}, catalog, match_category_aliases=True)}
+            selected_aliases = {alias for aliases in _products_by_faq_label(
+                [{"model_name": name} for name in names], catalog, match_category_aliases=True).values()
+                for alias in aliases}
             related_listings = [item for item in inventory_catalog
                                 if not item.get("category") and item["name"] not in names
                                 and match_catalog_product(item["name"], documented_products) in selected_aliases]
@@ -2721,7 +2726,7 @@ class ProductChatEngine:
             if intent == "compatibility" and plan.get("charging_compatibility") is True:
                 for name in names:
                     candidates = [faq for faq in unique_faqs
-                                  if name in _faq_products(faq, catalog, match_category_aliases=True)]
+                                  if name in faq_matches[str(faq.get("model_name") or "")]]
                     if candidates:
                         indexes, _ = self.answerer.select_faqs(
                             f"{question}\nSelect evidence for the exact component {name} in this pairing.",
