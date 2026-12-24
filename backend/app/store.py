@@ -462,6 +462,14 @@ class SupabaseStore:
         self._persona_cache = None
         return config
 
+    def ai_usage_outbox(self, action: str, payload: dict[str, Any] | None = None) -> Any:
+        """Keep, claim or clear AI usage reports that the usage hub has not taken yet."""
+        if not self.token:
+            raise RuntimeError("Usage outbox is not configured")
+        return self._request("rpc/bot_ai_usage_outbox", {
+            "p_app_token": self.token, "p_action": action, "p_payload": payload or {},
+        })
+
     def escalate(self, session_id: str, model_name: str, question: str,
                  transcript: list[dict[str, Any]]) -> dict[str, Any] | None:
         """Record an unresolved-issue case for staff; returns {"id": n} or None."""
