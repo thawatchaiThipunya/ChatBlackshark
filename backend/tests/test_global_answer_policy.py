@@ -271,14 +271,6 @@ def test_only_requests_selected_for_the_current_case_suppress_intake(same_case):
     assert bool(reply.get("handoff_acknowledgement_only")) is same_case
 
 
-def test_repeating_the_same_answer_hands_off_instead_of_repeating_it():
-    engine = ProductChatEngine(store=Store([]), answerer=PlannedAnswerer("acknowledgement"))
-    prior = "รับทราบครับ หากมีเรื่องไหนอยากให้ช่วยดูข้อมูลเพิ่มเติม บอกได้เลยครับ"
-    reply = engine.answer("ลองแล้วเหมือนเดิมครับ", history=[{"role": "assistant", "content": prior}])
-    assert reply["handoff_reason"] == "repeated_bot_answer"
-    assert prior not in reply["answer"]
-
-
 def test_photo_and_white_flat_plug_question_points_to_the_shop_page():
     engine = ProductChatEngine(store=Store([{"name": "CUKTECH HA716T", "description": "หัวชาร์จ"}]),
                                answerer=PlannedAnswerer("product_info", shop_listing_confirmation=True))

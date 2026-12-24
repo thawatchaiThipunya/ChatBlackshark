@@ -1,8 +1,7 @@
 """Routing follows the resolved intent. Words in the message alone must not pick a canned reply."""
 import pytest
 
-from backend.app.engine_v2 import (RETAIL_REDIRECT, WARRANTY_TERMS, GeminiAnswerer, ProductChatEngine,
-                                   _short_reply_repeats_guidance)
+from backend.app.engine_v2 import RETAIL_REDIRECT, WARRANTY_TERMS, GeminiAnswerer, ProductChatEngine
 from backend.tests.test_customer_service_routes import PlannedAnswerer, Store
 
 PRODUCT = {"name": "Acme Cooler", "description": "พัดลมระบายความร้อน"}
@@ -90,12 +89,6 @@ def test_product_questions_about_passwords_are_answered(question):
 def test_requests_for_system_secrets_are_still_refused(question):
     engine = ProductChatEngine(store=Store([]), answerer=PlannedAnswerer("store_support"))
     assert engine.answer(question)["reason"] == "private_data_request"
-
-
-def test_choosing_an_offered_option_is_not_answered_with_old_guidance():
-    history = [{"role": "user", "content": "รุ่นนี้มีสีอะไรบ้างครับ"},
-               {"role": "assistant", "content": "รุ่นนี้เลือกได้ 2 สีครับ: สีดำ และ สีเงิน"}]
-    assert not _short_reply_repeats_guidance("สีดำ ครับ", history)
 
 
 @pytest.mark.parametrize("text,expected", [
