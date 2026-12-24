@@ -547,7 +547,7 @@ class IntentFlowTests(unittest.TestCase):
         result = engine.answer("Black Shark S3 Special Edition สีเงินมีของไหมครับ",
                                commerce_lookup=commerce_lookup)
 
-        self.assertEqual(result["status"], "handoff_mock")
+        self.assertEqual(result["reason"], "stock_not_provided")
         self.assertNotIn("สีเงินมีสินค้าพร้อมส่ง", result["answer"])
         self.assertEqual(calls, [], "external commerce lookup must not run")
         self.assertEqual(result["sources"], [])

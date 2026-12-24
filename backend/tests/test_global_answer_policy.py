@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from backend.app import main
 from backend.app.engine_v2 import (ACCESSORY_SEARCH_RULE, CABLE_MATCH_RULE, CHARGING_VERDICT_RULE, INTENT_BOUNDARY_RULES,
-                                   WARRANTY_TERMS, GeminiAnswerer, ProductChatEngine, _repeats_recent_answer)
+                                   SHOP_PAGE_REDIRECT, WARRANTY_TERMS, GeminiAnswerer, ProductChatEngine, _repeats_recent_answer)
 from backend.app.history_context import requested_case_details
 from backend.tests.test_customer_service_routes import PlannedAnswerer, Store
 
@@ -279,14 +279,12 @@ def test_repeating_the_same_answer_hands_off_instead_of_repeating_it():
     assert prior not in reply["answer"]
 
 
-def test_photo_and_white_flat_plug_question_cannot_confirm_shop_catalog():
+def test_photo_and_white_flat_plug_question_points_to_the_shop_page():
     engine = ProductChatEngine(store=Store([{"name": "CUKTECH HA716T", "description": "หัวชาร์จ"}]),
                                answerer=PlannedAnswerer("product_info", shop_listing_confirmation=True))
     reply = engine.answer("ไม่มีสีขาว ขาแบนแล้วใช่ไหมคะ", vision_evidence=["อ่านข้อความบนภาพได้ว่า HA716T สีขาว ขาแบน"])
-    assert reply["reason"] == "commerce_unavailable"
-    assert "สีขาว" in reply["answer"]
-    assert "ขาแบน" in reply["answer"]
-    assert "CUKTECH HA716T" in reply["answer"]
+    assert reply["reason"] == "stock_not_provided"
+    assert reply["answer"] == SHOP_PAGE_REDIRECT
 
 
 def test_s3_rephrased_duplicate_from_review_and_a_different_measurement():

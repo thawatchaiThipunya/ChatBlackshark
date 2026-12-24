@@ -74,7 +74,7 @@ class EnginePolicyFlowTests(unittest.TestCase):
         self.assertEqual(reply["status"], "handoff_mock")
         self.assertEqual(reply["reason"], "insufficient_shop_evidence")
 
-    def test_stock_question_without_matching_shop_listing_requires_handoff(self):
+    def test_stock_question_without_matching_shop_listing_points_to_the_shop_page(self):
         class StockAvailabilityAnswerer(Answerer):
             def extract_intent(self, *args, **kwargs):
                 return ({"intent": "stock_availability", "topic": "accessory availability",
@@ -90,10 +90,9 @@ class EnginePolicyFlowTests(unittest.TestCase):
         reply = engine.answer("ทางร้านมีเคสกันกระแทกของ Black Shark GS3 ไหมครับ",
                               commerce_lookup=lambda *args: {"products": []})
 
-        self.assertEqual(reply["status"], "handoff_mock")
-        self.assertEqual(reply["reason"], "commerce_unavailable")
-        self.assertTrue(reply["handoff_mock"])
-        self.assertIn("ส่งต่อให้แอดมิน", reply["answer"])
+        self.assertEqual(reply["status"], "answered")
+        self.assertEqual(reply["reason"], "stock_not_provided")
+        self.assertIn("หน้าร้าน", reply["answer"])
 
     def test_acknowledgement_without_context_does_not_escalate(self):
         engine = ProductChatEngine(store=Store([]), answerer=Answerer("acknowledgement"))

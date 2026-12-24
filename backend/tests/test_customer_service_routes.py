@@ -519,7 +519,8 @@ def test_intent_prompt_separates_product_specs_compatibility_and_catalog_presenc
 
     prompt = call.call_args.args[0]
     assert "compatibility requires a separate receiving device" in prompt
-    assert "current stock of an identified listing or variant" in prompt
+    assert "listing or variant they name, send, or show in a photo" in prompt
+    assert "not a form link" in prompt
     assert "asking that product's specification or device compatibility" in prompt
     assert "For a category or multi-model price list, use product_search" in prompt
     assert "which models/items/accessories in a category fit a named device" in prompt
@@ -935,7 +936,7 @@ def test_charger_search_validates_named_device_before_confirming_full_speed():
 
 
 @pytest.mark.parametrize(("review_reason", "expected_reason"), [
-    ("charging_speed_unverified", "llm_grounded"),
+    ("none", "llm_grounded"),
     ("insufficient_shop_evidence", "insufficient_shop_evidence"),
 ])
 def test_accessory_fit_handles_review_handoff_without_a_receiving_device(review_reason, expected_reason):

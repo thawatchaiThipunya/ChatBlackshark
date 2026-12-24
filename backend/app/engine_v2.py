@@ -66,6 +66,7 @@ MONEY_AMOUNT = re.compile(
     r"(?:ราคา(?:ขาย)?|\bprice)\s*(?:อยู่ที่|ประมาณ|เริ่มต้น|เพียง|is|of)?\s*[:=]?\s*[๐-๙\d][๐-๙\d,.]*|"
     r"(?:ส่วนลด|\bdiscount)\s*[:=]?\s*[๐-๙\d][๐-๙\d,.]*\s*[%％]?", re.I)
 RETAIL_REDIRECT = "ดูราคาและโปรโมชันปัจจุบันได้ที่หน้าสินค้าในแอปครับ"
+SHOP_PAGE_REDIRECT = "เช็กสินค้าที่มีของ ของเข้าใหม่ และลิงก์สั่งซื้อได้ที่หน้าร้านในแอปเลยนะครับ"
 UNKNOWN_PRODUCT_CARD_GREETING = (
     "สวัสดีครับ ไม่ทราบว่าต้องการสอบถามข้อมูลเพิ่มเติมสินค้ารุ่นใดในด้านไหนครับ "
     "เช่น รายละเอียดสินค้า วิธีใช้งาน หรือการใช้งานร่วมกับอุปกรณ์อื่นครับ"
@@ -694,7 +695,8 @@ class GeminiAnswerer:
             "order, use the staff-handled intent for that action, and keep informational intents for questions the shop's "
             "policies answer. Use order_change when the customer wants their order changed or cancelled, such as how it is "
             "paid, where it goes, or what it contains, even when the order itself is not shown in the chat. "
-            "Use store_support for general store policies, such as which payment methods the shop accepts. "
+            "Use store_support for questions about the shop or its brands rather than a product, such as which payment "
+            "methods the shop accepts or how two brand names are related. "
             "Use warranty_info for coverage or duration inquiries without a current claim or incident. "
             "When the customer describes a fault their item has now and asks whether the warranty covers it, use "
             "troubleshooting so documented fixes come first; staff decide coverage after those fixes fail. "
@@ -761,9 +763,10 @@ class GeminiAnswerer:
             "tax_invoice_request, spare_part, external_purchase, or a matter handed to staff), retain that request's intent, "
             "including when the latest message only supplies evidence, reports a failed troubleshooting step, or asks about "
             "its progress or documents. Use order_status only for the order's own payment and shipment. "
-            "Use stock_availability when the customer asks if a specific listing or variant is currently in stock. "
+            "Use stock_availability when the customer only asks where to buy a product (its link or cart, not a form link), "
+            "or whether a listing or variant they name, send, or show in a photo is in stock, sold out, still sold, "
+            "or when it will be restocked. If the message asks anything else, choose the intent of that other question. "
             "Asking whether the shop has products, models, or a brand in a category is a catalog search; use product_search. "
-            "Use stock_availability only for current stock of an identified listing or variant, not general catalog presence. "
             "Use troubleshooting and set unresolved true when the customer says a previously suggested fix "
             "did not work, even when the follow-up is short and depends on HISTORY. "
             "If a fact is asked about one particular product without naming it, resolve that product from this chat. "
@@ -780,7 +783,7 @@ class GeminiAnswerer:
             "can charge a receiving device, including questions that merely ask if the two products work together. "
             "This includes recommendations for charging a receiving device. A question about speed is not required. "
             "For this use, include basic charging and fast-charging support in needs for each receiving device. "
-            "Set charging_compatibility false for a question only about fitting a cable to a port or swapping charging accessories. "
+            "Set charging_compatibility false only when no receiving device is involved, such as fitting a cable to a charger port. "
             "Carry over the charger from the conversation, and do not treat the receiving devices as store product mentions. "
             "Use product_search when the customer asks which products meet a feature or whether such a product is available. "
             "Put the feature, protocol, version, or technical requirement in needs, preserving the requested details. "
@@ -1091,8 +1094,8 @@ class GeminiAnswerer:
             + CABLE_MATCH_RULE +
             "For a request to find a charger that fast-charges a named receiving device, prefer exact device-level evidence. "
             "If none confirms the requested fast charging or full speed, you may suggest the best documented partial match: "
-            "a charger whose facts explicitly document fast charging for that device brand or family. "
-            "A generic charger wattage or USB-C alone is not enough for a partial match. "
+            "first a charger whose facts document fast charging for that device brand or family, otherwise a charger whose "
+            "documented output port fits the device. "
             "For a partial match, return one best charger. When the customer wants maximum speed, compare the wattage "
             "explicitly associated with the receiving brand's charging protocol across ALL CATALOG_FACTS before choosing. "
             "Treat lower-wattage examples on a different device as lower priority. "
@@ -1139,8 +1142,6 @@ class GeminiAnswerer:
             if documented:
                 # Compare manufacturer-specific entries, excluding generic charger output ratings.
                 names = [min(documented, key=lambda item: (-item[0], item[1].casefold()))[1]]
-            elif charging_target:
-                names = []
         return list(dict.fromkeys(names))[:1 if selection_reason == "charging_speed_unverified" else 3], selection_reason
 
     def select_faqs(self, question: str, candidates: list[dict[str, Any]],
@@ -1212,7 +1213,7 @@ class GeminiAnswerer:
         except Exception:
             persona = {}
         product_count = len([name for name in (product_name or "").split(" / ") if name.strip()])
-        check_charging_speed = intent == "compatibility" and charging_pairing is not False
+        check_charging_speed = intent == "compatibility"
         charging_verdict_rule = (CHARGING_VERDICT_RULE
                                  if intent in {"compatibility", "product_search", "product_info"} else "")
         comparison_format = ("" if intent != "comparison" else
@@ -1290,11 +1291,9 @@ class GeminiAnswerer:
         charging_handoff_guidance = (
             "Basic charging of a phone or tablet from a documented USB charger port with a matching connector is "
             "verified even when SOURCE does not list that device model; only fast charging needs model evidence. "
-            "When basic fit is verified for a named receiving device but SOURCE does not verify its fast charging "
-            "with this product, set handoff_reason to charging_speed_unverified only if the customer asked about "
-            "fast charging, charging speed or wattage; then tell them normal charging works and staff will check "
-            "fast charging. For a general question about whether it works, say normal charging works, say fast "
-            "charging is not confirmed, and return handoff_reason none. "
+            "When the customer asks about charging their own device, basic fit is verified, and SOURCE does not verify its "
+            "fast charging with this product, say normal charging works, say staff will check fast charging, and set handoff_reason "
+            "to charging_speed_unverified. "
             "When handoff_reason is none, never say that staff or an admin will check anything. "
             "If basic fit itself is unverified, use insufficient_shop_evidence and identify the pairing to check. "
             "For a cable-to-port fit, do not introduce a device-speed check if the customer did not ask about a receiving device. "
@@ -1878,10 +1877,10 @@ class ProductChatEngine:
             plan["shop_scope"] = "current_store"
         intent, needs = plan["intent"], plan["needs"]
         if unresolved_card_reason == "card_product_unverified":
-            if intent in {"product_search", "product_info", "compatibility", "comparison", "troubleshooting", "stock_availability"}:
+            if intent in {"product_search", "product_info", "compatibility", "comparison", "troubleshooting"}:
                 return {**handoff(unresolved_card_reason, intent), "session_id": session_id,
                         "answer": "ผมยังยืนยันรุ่นหรือข้อมูลจากการ์ดนี้ไม่ได้ครับ ขอให้เจ้าหน้าที่ช่วยตรวจสอบให้ครับ"}
-        elif unresolved_card_reason:
+        elif unresolved_card_reason and intent != "stock_availability":
             return {**handoff(unresolved_card_reason, "product_info"), "session_id": session_id,
                     "answer": "ผมยังยืนยันสินค้าจากรายการของร้านนี้ไม่ได้ครับ ขอให้เจ้าหน้าที่ช่วยตรวจสอบก่อน"}
         admin_handoff_reason = plan.get("admin_handoff_reason")
@@ -1893,16 +1892,10 @@ class ProductChatEngine:
         if plan.get("price_only") is True and intent in {"product_info", "product_search"}:
             return {"status": "answered", "intent": "product_info", "reason": "retail_price_not_provided",
                     "answer": RETAIL_REDIRECT, "sources": [], "session_id": session_id}
-        if ((intent == "stock_availability" or plan.get("shop_listing_confirmation") is True)
-                and VARIANT_DETAILS.search(question)):
-            observed = "\n".join(vision_evidence or [])
-            variants = list(dict.fromkeys(VARIANT_DETAILS.findall(question) + VARIANT_DETAILS.findall(observed)))
-            codes = set(re.findall(r"\b[A-Z]{1,8}\d[A-Z0-9]{1,9}\b", observed, re.I))
-            model_names = [name for name in catalog if name.casefold() in observed.casefold() or any(
-                re.search(rf"\b{re.escape(code)}\b", name, re.I) for code in codes)]
-            details = " ".join([*(model_names if len(model_names) == 1 else []), *variants]) or "ตัวเลือกที่ถาม"
-            return {**handoff("commerce_unavailable", "stock_availability"), "session_id": session_id,
-                    "answer": f"ผมยังยืนยันสต็อก {details} ไม่ได้ครับ ขอให้เจ้าหน้าที่ช่วยตรวจสอบตัวเลือกนี้ให้ครับ"}
+        if intent == "stock_availability" or (
+                plan.get("shop_listing_confirmation") is True and VARIANT_DETAILS.search(question)):
+            return {"status": "answered", "intent": "stock_availability", "reason": "stock_not_provided",
+                    "answer": SHOP_PAGE_REDIRECT, "sources": [], "session_id": session_id}
         if (plan.get("shop_listing_confirmation") is True and intent == "product_info"
                 and not plan.get("requested_brand")):
             if not products:
@@ -2093,7 +2086,7 @@ class ProductChatEngine:
                 names = [*(name for matches in mentions.values() for name in matches), *names]
         names = list(dict.fromkeys(name for name in names if name in catalog))[:10]
         if not names and not plan.get("product_mentions") and intent in {
-                "product_info", "compatibility", "comparison", "troubleshooting", "stock_availability",
+                "product_info", "compatibility", "comparison", "troubleshooting",
                 "warranty_info", "spare_part"}:
             for previous_scope in reversed(recent_scopes[-2:]):
                 if previous_scope.get("category"):
@@ -2114,7 +2107,7 @@ class ProductChatEngine:
                                          if card.get("product_name") in catalog))
         if (card_context and any(not card.get("product_name") for card in card_context)
                 and intent in {"product_search", "product_info", "compatibility", "comparison",
-                               "troubleshooting", "stock_availability"}):
+                               "troubleshooting"}):
             return {**handoff("card_not_in_shop_kb", intent), "session_id": session_id}
         if len(card_models) > 1 and intent == "troubleshooting":
             return {**handoff("product_reference_missing", intent), "session_id": session_id}
@@ -2588,8 +2581,6 @@ class ProductChatEngine:
             return finish({"status": "answered", "intent": intent, "reason": reason,
                            "answer": answer, "sources": sources,
                            "session_id": session_id, "handoff_mock": False, "handoff_sent": False})
-        if intent == "stock_availability":
-            return finish({**handoff("commerce_unavailable", intent), "session_id": session_id})
         if intent == "out_of_scope":
             return finish({"status": "answered", "intent": intent, "reason": "outside_store",
                            "answer": f"ผมช่วยเรื่องสินค้าในร้าน {store_label[:100]} ได้ครับ ถ้าอยากให้ดูรุ่นหรือการใช้งาน บอกมาได้เลย",
