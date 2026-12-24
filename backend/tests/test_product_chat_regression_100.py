@@ -146,7 +146,8 @@ def live_shop_inputs():
 
     base_store = SupabaseStore()
     inputs = {}
-    for key, shop_id in (("cuktech", "987863120"), ("blackshark", "1191420560")):
+    for key, shop_id in (("cuktech", "987863120"), ("blackshark", "1191420560"),
+                         ("youpin", "201448314")):
         scope, knowledge = base_store.knowledge_for_shop("shopee", shop_id)
         scoped_store = main._ShopKnowledgeStore(base_store, knowledge, scope)
         products = knowledge.get("products", [])
