@@ -170,6 +170,8 @@ class TicketAnswerRequest(BaseModel):
     shop_id: str = Field(min_length=1, max_length=100)
     platform: str = Field(min_length=1, max_length=50)
     persona: EnginePersonaPayload | None = None
+    # Shadow pages keep their own conversation; without it the stored one is read.
+    history: list[dict[str, Any]] | None = Field(default=None, max_length=24)
 
 
 class LegacyEngineAnswerRequest(TicketAnswerRequest):
@@ -822,6 +824,24 @@ def _resolve_shop_cards(scope, legacy_shop_name, item_ids, item_names, products,
     return rows, unresolved
 
 
+def _client_history(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Conversation turns sent by a test page, in the shape the engine reads."""
+    history: list[dict[str, Any]] = []
+    for turn in turns[-24:]:
+        content = str(turn.get("content") or turn.get("text") or "").strip()
+        if not content:
+            continue
+        role = "assistant" if str(turn.get("role") or "").casefold() in {"assistant", "model", "bot"} else "user"
+        safe_turn: dict[str, Any] = {"role": role, "content": content[:4000]}
+        for key in ("product_name", "product_names", "card_title", "card_product_names", "vision_descriptions"):
+            if key in turn:
+                safe_turn[key] = turn[key]
+        if turn.get("image_desc") and not safe_turn.get("vision_descriptions"):
+            safe_turn["vision_descriptions"] = [str(turn["image_desc"])]
+        history.append(safe_turn)
+    return history
+
+
 def _answer_legacy_message(request: TicketAnswerRequest) -> dict[str, Any]:
     scope, knowledge = _global_answer_context(request.platform, request.shop_id)
     reply = _answer_scoped_legacy_message(request, scope, knowledge)
@@ -882,7 +902,8 @@ def _answer_scoped_legacy_message(request: TicketAnswerRequest, scope: dict[str,
                 "history_pair_count": 0, "image_description": "", "product_cards": [], "sources": []})
 
     try:
-        history = legacy_data.history_for_conversation(request.conversation_id, shop_id,
+        history = _client_history(request.history) if request.history is not None else legacy_data.history_for_conversation(
+            request.conversation_id, shop_id,
             scope["platform"], legacy_shop_name, before=message.get("history_before") or message.get("created_timestamp"),
             before_id=message.get("history_before_id") or request.message_id, max_pairs=5)
         catalog_products = knowledge["products"]
@@ -1199,17 +1220,7 @@ def legacy_engine_test_answer(request: LegacyEngineTestAnswerRequest,
     customer_question = re.sub(r"\[สินค้า:\s*([0-9]+)\s*\]",
                                lambda match: "" if match[1] in item_ids else match[0],
                                request.question).strip()
-    history: list[dict[str, Any]] = []
-    for turn in request.history[-24:]:
-        content = str(turn.get("content") or turn.get("text") or "").strip()
-        if not content:
-            continue
-        role = "assistant" if str(turn.get("role") or "").casefold() in {"assistant", "model", "bot"} else "user"
-        safe_turn: dict[str, Any] = {"role": role, "content": content[:4000]}
-        for key in ("product_name", "product_names", "card_title", "card_product_names", "image_desc", "vision_descriptions"):
-            if key in turn:
-                safe_turn[key] = turn[key]
-        history.append(safe_turn)
+    history = _client_history(request.history)
 
     explicit_order = (request.order_sn or "").strip().upper()
     if not re.fullmatch(r"[A-Z0-9-]{8,24}", explicit_order) or not any(c.isdigit() for c in explicit_order):
