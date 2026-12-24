@@ -11,7 +11,7 @@ from typing import Any
 from urllib.error import HTTPError
 import urllib.request
 
-from .ai_usage import AiUsageHubUnavailable, report_ai_usage, require_ai_usage_hub
+from .ai_usage import report_ai_usage, require_ai_usage_hub
 
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -37,7 +37,6 @@ def complete(key: str, model: str, content: str | list[dict], max_tokens: int = 
     started = time.perf_counter()
     data: dict[str, Any] = {}
     http_status = None
-    reported = False
     try:
         with urllib.request.urlopen(request, timeout=75) as response:
             http_status = getattr(response, "status", None)
@@ -47,23 +46,16 @@ def complete(key: str, model: str, content: str | list[dict], max_tokens: int = 
             message = "".join(part.get("text", "") for part in message if isinstance(part, dict))
         if not isinstance(message, str) or not message.strip():
             raise RuntimeError("OpenRouter returned no content")
-        usage_reported = _best_effort_report_usage(data, model, source,
-            round((time.perf_counter() - started) * 1000), "success", http_status, units)
-        reported = True
-        if not usage_reported:
-            raise AiUsageHubUnavailable("AI Usage Hub did not accept provider usage")
-        return message.strip()
     except Exception as exc:
-        if not reported:
-            if http_status is None and isinstance(exc, HTTPError):
-                http_status = exc.code
-            status = "timeout" if isinstance(exc, (TimeoutError, socket.timeout)) or http_status in (408, 504) else "error"
-            usage_reported = _best_effort_report_usage(data, model, source,
-                round((time.perf_counter() - started) * 1000), status, http_status, units, exc)
-            reported = True
-            if not usage_reported:
-                raise AiUsageHubUnavailable("AI Usage Hub did not accept provider usage") from exc
+        if http_status is None and isinstance(exc, HTTPError):
+            http_status = exc.code
+        status = "timeout" if isinstance(exc, (TimeoutError, socket.timeout)) or http_status in (408, 504) else "error"
+        _best_effort_report_usage(data, model, source,
+            round((time.perf_counter() - started) * 1000), status, http_status, units, exc)
         raise
+    _best_effort_report_usage(data, model, source,
+        round((time.perf_counter() - started) * 1000), "success", http_status, units)
+    return message.strip()
 
 
 def _best_effort_report_usage(*args: Any, **kwargs: Any) -> bool:

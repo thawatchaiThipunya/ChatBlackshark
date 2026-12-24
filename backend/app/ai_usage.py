@@ -8,9 +8,12 @@ import os
 import socket
 import time
 from contextvars import ContextVar, Token
+from datetime import datetime, timezone
 from typing import Any
 from urllib.error import HTTPError
 import urllib.request
+
+from .store import SupabaseStore
 
 
 logger = logging.getLogger("blackshark.ai_usage")
@@ -25,8 +28,12 @@ _GEMINI_USAGE_FIELDS = (
 )
 
 
+# A new process may find reports that an earlier one could not send.
+_unsent_reports = True
+
+
 class AiUsageHubUnavailable(RuntimeError):
-    """A paid model call cannot proceed or return without usage reporting."""
+    """A paid model call cannot proceed while usage reporting is not configured."""
 
 
 def require_ai_usage_hub() -> None:
@@ -79,8 +86,40 @@ def _send_report(url: str, token: str, event: dict[str, Any]) -> bool:
         return False
 
 
+def _keep_report(event: dict[str, Any]) -> bool:
+    """Store a report the hub did not take, so the answer can go out and the cost is still counted."""
+    global _unsent_reports
+    event["metadata"] = {"occurred_at": datetime.now(timezone.utc).isoformat(), **(event.get("metadata") or {})}
+    try:
+        SupabaseStore().ai_usage_outbox("save", {"event": event})
+        _unsent_reports = True
+        return True
+    except Exception as exc:
+        # The provider's request ID and cost are enough to add the record by hand.
+        logger.error("ai_usage_report_lost request_id=%s cost_usd=%s error_type=%s",
+                     event.get("request_id"), event.get("cost_usd"), type(exc).__name__)
+        return False
+
+
+def _resend_kept_report(url: str, token: str) -> None:
+    """Send one kept report per accepted one, so a customer never waits for a long backlog."""
+    global _unsent_reports
+    _unsent_reports = False
+    try:
+        store = SupabaseStore()
+        kept = store.ai_usage_outbox("claim")
+        _unsent_reports = bool(kept)
+        if kept and _send_report(url, token, kept["event"]):
+            store.ai_usage_outbox("done", {"id": kept["id"]})
+    except Exception as exc:
+        logger.warning("ai_usage_kept_report_not_sent error_type=%s", type(exc).__name__)
+
+
 def report_ai_usage(event: dict[str, Any]) -> bool:
-    """Send one event before returning so short-lived serverless workers cannot drop it."""
+    """Record one event before returning so short-lived serverless workers cannot drop it.
+
+    A report the hub does not take is kept, and sent again after the hub next accepts one.
+    """
     try:
         url = (os.environ.get("AI_USAGE_HUB_URL") or "").strip().rstrip("/")
         token = (os.environ.get("AI_USAGE_HUB_TOKEN") or "").strip()
@@ -98,7 +137,11 @@ def report_ai_usage(event: dict[str, Any]) -> bool:
             payload["metadata"] = metadata
         # Vercel may freeze a function as soon as its response completes. Sending
         # this in a background executor can silently lose paid inference records.
-        return _send_report(url, token, payload)
+        if not _send_report(url, token, payload):
+            return _keep_report(payload)
+        if _unsent_reports:
+            _resend_kept_report(url, token)
+        return True
     except Exception as exc:
         logger.warning("ai_usage_hub_report_failed error_type=%s", type(exc).__name__)
         return False
@@ -190,7 +233,7 @@ def call_gemini(
     try:
         response = client.models.generate_content(model=model, contents=contents, config=config)
     except Exception as exc:
-        reported = _best_effort_report_gemini_usage(
+        _best_effort_report_gemini_usage(
             None,
             model=model,
             source=source,
@@ -199,18 +242,15 @@ def call_gemini(
             error=exc,
             units=units,
         )
-        if not reported:
-            raise AiUsageHubUnavailable("AI Usage Hub did not accept provider usage") from exc
         raise
-    if not _best_effort_report_gemini_usage(
+    _best_effort_report_gemini_usage(
         response,
         model=model,
         source=source,
         duration_ms=round((time.perf_counter() - started) * 1000),
         attempt=attempt,
         units=units,
-    ):
-        raise AiUsageHubUnavailable("AI Usage Hub did not accept provider usage")
+    )
     return response
 
 
