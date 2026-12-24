@@ -4,8 +4,8 @@ import pytest
 from unittest.mock import patch
 
 from backend.app import main
-from backend.app.engine_v2 import (ACCESSORY_SEARCH_RULE, CABLE_MATCH_RULE, CHARGING_VERDICT_RULE, INTENT_BOUNDARY_RULES,
-                                   SHOP_PAGE_REDIRECT, WARRANTY_TERMS, GeminiAnswerer, ProductChatEngine, _repeats_recent_answer)
+from backend.app.engine_v2 import (CABLE_MATCH_RULE, CHARGING_VERDICT_RULE, SHOP_PAGE_REDIRECT, WARRANTY_TERMS,
+                                   GeminiAnswerer, ProductChatEngine, _repeats_recent_answer)
 from backend.app.history_context import requested_case_details
 from backend.tests.test_customer_service_routes import PlannedAnswerer, Store
 
@@ -379,7 +379,9 @@ def test_asking_which_cable_fits_a_discussed_charger_searches_the_catalog():
     with patch.object(answerer, "_call", return_value=(None, "llm_unavailable")) as call:
         answerer.extract_intent("แล้วใช้สายชาร์จไหนได้", [], ["Acme Charger"], product_categories=["สายชาร์จ"])
 
-    assert ACCESSORY_SEARCH_RULE in call.call_args_list[0].args[0]
+    assert ("already named in this chat is product_search, not compatibility or product_info: category is the wanted "
+            "accessory's category, the discussed product stays in product_names as reference, and "
+            "product_recommendation_request is true") in call.call_args_list[0].args[0]
 
 
 def test_accessory_selection_matches_ports_and_the_charger_maximum():
@@ -426,7 +428,17 @@ def test_classifier_prompt_states_the_intent_boundaries():
     with patch.object(answerer, "_call", return_value=(None, "llm_unavailable")) as call:
         answerer.extract_intent("มีรุ่นไหนบ้าง", [], [])
 
-    assert INTENT_BOUNDARY_RULES in call.call_args_list[0].args[0]
+    for rule in (
+        "faq_question is true for requests for usage instructions, setup or a known FAQ, not for specifications or "
+        "compatibility. It is never an intent value.",
+        "- product_info: what one named model itself has, offers or supports, such as plug versions, slots, SIM or "
+        "network support",
+        "including how fast or at how many watts it charges a named device",
+        "for a device the customer already owns, named now or earlier in this chat",
+        "Without such a device it is product_search.",
+        "a whole category (naming no model, feature or requirement)",
+    ):
+        assert rule in call.call_args_list[0].args[0]
 
 
 def test_asking_for_a_part_without_an_owned_device_searches_the_catalog():
