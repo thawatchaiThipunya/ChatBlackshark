@@ -117,15 +117,14 @@ def test_slash_joined_codes_do_not_pick_the_one_the_kb_happens_to_list():
     assert match_catalog_product("ZTEC ZA201 / ZA251 Adapter GaN 25W หัวชาร์จเร็ว", products) is None
 
 
-def test_one_code_shared_by_two_kb_models_is_offered_as_a_choice():
+def test_one_code_shared_by_two_kb_models_is_both_of_them():
     products = [{"name": "CUKTECH AD1204U ขาปลั๊กกลม"}, {"name": "CUKTECH AD1204U ขาปลั๊กแบน"}]
     identity = {"item_id": "5", "name": "CUKTECH AD1204U หัวชาร์จ 120W 4 พอร์ต"}
-    details = {}
     with patch.object(legacy_data, "shop_alias_is_unique", return_value=True), \
             patch.object(legacy_data, "product_identities_by_ids", return_value={"5": identity}):
-        rows, _ = main._resolve_shop_cards(SCOPE, "Shop A", ["5"], [""], products, details=details)
-    assert rows == []
-    assert details["variant_options"]["5"] == ["CUKTECH AD1204U ขาปลั๊กกลม", "CUKTECH AD1204U ขาปลั๊กแบน"]
+        rows, unresolved = main._resolve_shop_cards(SCOPE, "Shop A", ["5"], [""], products)
+    assert [row["product_name"] for row in rows] == ["CUKTECH AD1204U ขาปลั๊กกลม", "CUKTECH AD1204U ขาปลั๊กแบน"]
+    assert unresolved == []
 
 
 def test_chosen_variation_without_a_kb_model_does_not_ask_which_model():

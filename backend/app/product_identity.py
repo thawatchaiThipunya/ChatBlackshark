@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import Any
 
 
@@ -40,6 +41,7 @@ def _aliases(product: dict[str, Any]) -> list[tuple[str, ...]]:
 
 
 _MODEL_CODE = re.compile(r"(?=[a-z0-9]*[a-z])(?=[a-z0-9]*\d)[a-z0-9]{4,}")
+_MEASURE = re.compile(r"\d+(?:w|mah|gb|k|hz|mm|v)")
 
 
 def _listing_aliases(product: dict[str, Any]) -> list[tuple[str, ...]]:
@@ -262,21 +264,58 @@ def _unique_model_code_match(listing_name: str, listing_words: tuple[str, ...],
     return next(iter(names)) if best > 0 and len(names) == 1 else None
 
 
-def model_code_candidates(listing_name: str, products: list[dict[str, Any]]) -> list[str]:
-    """KB models sharing the one model code a title names (e.g. AD1204U round/flat plug)."""
-    listing_words = _model_words(listing_name)
-    names: set[str] = set()
-    codes: set[str] = set()
+@lru_cache(maxsize=4096)
+def _card_forms(name: str, brand: str, category: str) -> tuple[tuple[int, str, str], ...]:
+    """How a card may write one KB product: (rank, text without spaces, brand the title must show).
+
+    The KB writes "CUKTECH AD902S 90W Gan Air Charger (หัวชาร์จ)" where a card writes "AD902S ดำ".
+    Rank 0 is the whole model name, 1 the name before its (note), 2 the model code alone.
+    """
+    name = name.casefold().removesuffix(f" ({category})".casefold())
+    brand_words = _model_words(brand)
+    forms = []
+    for rank, text in enumerate((name, name.split("(")[0])):
+        words = _model_words(text)
+        branded = bool(brand_words) and words[:len(brand_words)] == brand_words
+        model = "".join(words[len(brand_words):] if branded else words)
+        if model:
+            forms.append((rank, model, "".join(brand_words) if branded else ""))
+    codes = {word for word in _model_words(name) if _MODEL_CODE.fullmatch(word) and not _MEASURE.fullmatch(word)}
+    if len(codes) == 1:
+        forms.append((2, codes.pop(), ""))
+    return tuple(forms)
+
+
+def find_card_models(text: str, title: str, products: list[dict[str, Any]]) -> list[tuple[int, str]]:
+    """KB models named in a card's title or in one variation label, as (word position, KB name).
+
+    The longest name wins, then the most complete form. KB rows that share a whole model name are
+    one product, so only the row with the most facts is used.
+    """
+    rows: dict[tuple[str, str], tuple[int, str, tuple[tuple[int, str, str], ...], dict[str, Any]]] = {}
     for product in products:
         name = str(product.get("name") or "")
-        for code in {word for word in _model_words(name) if _MODEL_CODE.fullmatch(word)}:
-            for index, word in enumerate(listing_words):
-                if word == code and not _names_other_item(listing_name, listing_words, index, index + 1, product):
-                    codes.add(code)
-                    names.add(name)
-    # "CUKTECH AD653T" and "CUKTECH AD653T (หัวชาร์จ)" are one model listed by two KB files.
-    distinct = {re.sub(r"\s*\([^)]*\)\s*$", "", name): name for name in sorted(names, reverse=True)}
-    return sorted(distinct.values()) if len(codes) == 1 and len(distinct) > 1 else []
+        forms = _card_forms(name, str(product.get("brand") or ""), str(product.get("category") or ""))
+        facts = len(str(product.get("description") or ""))
+        if forms and (forms[0][1:] not in rows or facts > rows[forms[0][1:]][0]):
+            rows[forms[0][1:]] = (facts, name, forms, product)
+    words = _model_words(text)
+    title_text = "".join(_model_words(title))
+    spans: dict[str, list[tuple[int, int]]] = {}
+    for start in range(len(words)):
+        for end in range(start + 1, len(words) + 1):
+            spans.setdefault("".join(words[start:end]), []).append((start, end))
+    hits = [(-len(form), rank, name, span) for _, name, forms, product in rows.values()
+            for rank, form, brand in forms if brand in title_text
+            for span in spans.get(form, ()) if not _names_other_item(text, words, *span, product)]
+    taken: dict[tuple[int, int], int] = {}
+    found = []
+    for _, rank, name, span in sorted(hits):
+        overlaps = [other for other in taken if span[0] < other[1] and other[0] < span[1]]
+        if not overlaps or (overlaps == [span] and taken[span] == rank):
+            taken[span] = rank
+            found.append((span[0], name))
+    return sorted(found)
 
 
 def match_catalog_products(listing_name: str, products: list[dict[str, Any]],

@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .engine_v2 import UNKNOWN_PRODUCT_CARD_GREETING, ProductChatEngine, describe_handoff_reason, get_catalog
 from .store import SupabaseStore
 from .chat_inputs import card_references, normalize_chat_input
-from .product_identity import match_catalog_product, match_catalog_products, model_code_candidates
+from .product_identity import find_card_models, match_catalog_product, match_catalog_products
 from .admin_auth import ADMIN_SESSION_COOKIE, require_admin as require_admin_session
 from .vision import describe_batch_with_key_rotation, describe_media_batch, describe_openrouter_batch
 from .ai_usage import set_usage_reference, reset_usage_reference
@@ -745,15 +745,20 @@ def _variant_choice_reply(options: list[str], unresolved_item_ids: list[str]) ->
     })
 
 
-def _variant_names(identity: dict[str, Any], products: list[dict[str, Any]]) -> dict[str, list[str]]:
-    """KB models named by each marketplace variation of one listing."""
-    result = {}
-    models = identity.get("models")
-    for model_id, model_name in (models.items() if isinstance(models, dict) else ()):
-        names = match_catalog_products(model_name, products)
-        if names:
-            result[model_id] = names
-    return result
+def _listing_models(title: str, variations: dict[str, str], model_id: str, reviewed: list[str],
+                    products: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+    """KB models one listing sells, and the ones to ask about when the KB lacks part of the listing.
+
+    A variation label starts with the model it sells; what follows is a colour or a bundled extra.
+    """
+    chosen = find_card_models(variations.get(model_id, ""), title, products)
+    if chosen and chosen[0][0] == 0:
+        return list(dict.fromkeys(name for _, name in chosen))[:10], []
+    in_title = reviewed or [name for _, name in find_card_models(title, title, products)]
+    sold = [] if model_id else [[name for start, name in find_card_models(label, title, products) if start == 0]
+                                for label in variations.values()]
+    names = list(dict.fromkeys([*in_title, *(name for found in sold for name in found)]))[:10]
+    return (names, []) if in_title or all(sold) else ([], names)
 
 
 def _resolve_shop_cards(scope, legacy_shop_name, item_ids, item_names, products, *,
@@ -784,29 +789,24 @@ def _resolve_shop_cards(scope, legacy_shop_name, item_ids, item_names, products,
         identity = identities.get(item_id, {})
         mongo_name = str(identity.get("name") or "")
         title = mongo_name if item_id else payload_name
-        variants = _variant_names(identity, products) if item_id else {}
         model_id = str(model_ids[index] or "") if model_ids and index < len(model_ids) else ""
-        names = variants.get(model_id, []) if model_id else []
-        if mongo_name and scope["platform"] == "shopee" and not names:
+        reviewed = []
+        if mongo_name and scope["platform"] == "shopee":
             for product in products:
                 source = product.get("source") or {}
                 verified = source.get("verified_shopee_card_titles")
                 shop_titles = verified.get(scope["shop_id"]) if isinstance(verified, dict) else None
                 if isinstance(shop_titles, dict) and shop_titles.get(item_id) == mongo_name and product.get("name"):
-                    names.append(product["name"])
-            names = list(dict.fromkeys(names))[:10]
-        if not names:
-            names = match_catalog_products(title, products)
+                    reviewed.append(product["name"])
+        variations = identity.get("models")
+        names, options = _listing_models(title, variations if isinstance(variations, dict) else {}, model_id,
+                                         reviewed, products)
         if not names and item_id:
             id_matches = [product for product in products if any(
                 str(value).strip() == item_id for value in
                 (product.get("item_ids") if isinstance(product.get("item_ids"), (list, tuple, set))
                  else [product.get("item_ids")]))]
             names = match_catalog_products(mongo_name or payload_name, id_matches, item_id=item_id)
-        # A chosen variation that names no KB model is not a question about which model.
-        options = [] if model_id else list(dict.fromkeys(name for found in variants.values() for name in found))
-        if not names and len(options) < 2 and not model_id:
-            options = model_code_candidates(title, products)
         if not names and len(options) > 1 and customer_text:
             # The customer named one of the models this combined listing sells.
             names = match_catalog_products(customer_text, [product for product in products
