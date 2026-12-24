@@ -16,7 +16,7 @@ def planner(plan, answer=None, prompts=None):
     def generate(key, prompt):
         if prompts is not None:
             prompts.append(prompt)
-        if "Return ONLY JSON with keys: intent" in prompt:
+        if "Return ONLY JSON with keys in this order: open_request" in prompt:
             return json.dumps({"product_names": [], "unresolved": False, "needs": [], "topic": "t", **plan})
         return json.dumps(answer or {"answer": "", "handoff_reason": "none"}, ensure_ascii=False)
     return generate
@@ -61,10 +61,11 @@ def test_intent_rules_read_short_replies_and_service_follow_ups_against_history(
     prompts = []
     engine(planner({"intent": "acknowledgement"}, prompts=prompts)).answer(
         "งงครับ", history=[{"role": "assistant", "content": "รุ่นนี้ไม่พบข้อมูลระยะประกันครับ"}])
-    intent_prompt = next(prompt for prompt in prompts if "Return ONLY JSON with keys: intent" in prompt)
+    intent_prompt = next(prompt for prompt in prompts if "Return ONLY JSON with keys in this order: open_request" in prompt)
     assert "does not understand or disagrees with the previous answer" in intent_prompt
     assert "accepts an action the shop offered" in intent_prompt
-    assert "tax_invoice_request, spare_part, external_purchase, or a matter handed to staff" in intent_prompt
+    assert "open_request is the request in HISTORY that staff are still handling" in intent_prompt
+    assert "asking or complaining about its time, cost, delivery, documents, or progress" in intent_prompt
 
 
 def test_answerable_part_is_answered_and_each_staff_request_gets_its_own_bubble():
@@ -104,7 +105,7 @@ def test_changing_a_placed_order_goes_to_staff():
 def test_intent_rule_classifies_requests_by_the_action_needed():
     prompts = []
     engine(planner({"intent": "order_change"}, prompts=prompts)).answer("อยากชำระเงินเลย ไม่อยากเก็บปลายทาง")
-    intent_prompt = next(prompt for prompt in prompts if "Return ONLY JSON with keys: intent" in prompt)
+    intent_prompt = next(prompt for prompt in prompts if "Return ONLY JSON with keys in this order: open_request" in prompt)
     assert "Classify a request by what must happen, not by its topic" in intent_prompt
     assert "even when the order itself is not shown in the chat" in intent_prompt
 
@@ -112,5 +113,5 @@ def test_intent_rule_classifies_requests_by_the_action_needed():
 def test_a_reported_fault_without_a_claim_request_is_troubleshooting_first():
     prompts = []
     engine(planner({"intent": "troubleshooting"}, prompts=prompts)).answer("หูฟังใช้ได้ข้างเดียว")
-    intent_prompt = next(prompt for prompt in prompts if "Return ONLY JSON with keys: intent" in prompt)
+    intent_prompt = next(prompt for prompt in prompts if "Return ONLY JSON with keys in this order: open_request" in prompt)
     assert "A malfunction reported without such a request is troubleshooting" in intent_prompt

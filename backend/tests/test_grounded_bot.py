@@ -50,7 +50,7 @@ class IntentFlowTests(unittest.TestCase):
             code = 429
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "troubleshooting", "topic": "strap", "needs": ["change strap"],
                                    "product_names": ["Black Shark GS3"], "unresolved": False})
             raise RateLimited()
@@ -73,7 +73,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "comparison", "topic": "battery", "needs": ["battery life"],
                                    "product_names": [], "unresolved": False})
             if "COMPARISON TABLE REFORMAT" in prompt:
@@ -100,7 +100,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_info", "topic": "GPS battery", "needs": ["GPS battery"],
                                    "product_names": [], "product_mentions": ["Ultra"], "unresolved": False})
             return "รุ่นนี้ยังไม่มีข้อมูล GPS ครับ"
@@ -117,7 +117,7 @@ class IntentFlowTests(unittest.TestCase):
 
     def test_explicit_same_model_keeps_current_kb_context_if_intent_omits_name(self):
         def generate(key, prompt):
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_info", "topic": "battery", "needs": ["battery life"],
                                    "product_names": [], "product_mentions": ["GS3"], "unresolved": False})
             return "GS3 ใช้ได้ 21 วันครับ"
@@ -130,7 +130,7 @@ class IntentFlowTests(unittest.TestCase):
 
     def test_singular_followup_does_not_assume_one_of_two_prior_models(self):
         def generate(key, prompt):
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "compatibility", "topic": "swimming", "needs": ["swimming"],
                                    "product_names": [], "unresolved": False})
             return "ยังระบุรุ่นไม่ได้ครับ"
@@ -148,7 +148,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "troubleshooting", "topic": "change watch strap",
                     "needs": ["how to change strap"], "product_names": ["Black Shark GS3"], "unresolved": False})
             if "Select every FAQ" in prompt:
@@ -171,7 +171,7 @@ class IntentFlowTests(unittest.TestCase):
 
     def test_usage_answer_uses_product_guide_when_faq_has_no_match(self):
         def generate(key, prompt):
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "troubleshooting", "topic": "change watch strap",
                     "needs": ["how to change strap"], "product_names": ["Black Shark GS3"], "unresolved": False})
             if "Select every FAQ" in prompt:
@@ -192,7 +192,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_info", "topic": "available colors",
                                    "needs": ["available colors"],
                                    "product_names": ["Black Shark GS3 Ultra"], "unresolved": False})
@@ -214,7 +214,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "troubleshooting", "topic": "charging",
                                    "needs": ["charging steps"],
                                    "product_names": ["Black Shark GS3"], "unresolved": False})
@@ -529,7 +529,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "stock_availability", "topic": "S3 Special Edition silver stock",
                     "needs": ["silver variant availability"], "product_names": [],
                     "product_mentions": ["S3 Special Edition"], "unresolved": False})
@@ -569,7 +569,7 @@ class IntentFlowTests(unittest.TestCase):
 
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_search", "topic": "IMILAB recommendations",
                                    "needs": ["recommend IMILAB models"], "product_names": [],
                                    "product_mentions": ["IMILAB"], "category": None,
@@ -609,7 +609,7 @@ class IntentFlowTests(unittest.TestCase):
 
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_search", "topic": "KOSPET availability",
                                    "needs": ["check KOSPET availability"], "product_names": [],
                                    "product_mentions": ["KOSPET"], "category": None,
@@ -636,7 +636,7 @@ class IntentFlowTests(unittest.TestCase):
         names = ["Black Shark GS3", "Black Shark A3", "Black Shark S3"]
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_search", "topic": "watch inventory", "needs": ["all watches"],
                                    "product_names": [], "category": "smart watch", "list_all": True,
                                    "unresolved": False})
@@ -657,7 +657,7 @@ class IntentFlowTests(unittest.TestCase):
         names = ["Black Shark GS3", "Black Shark A3"]
 
         def generate(key, prompt):
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_search", "topic": "watch inventory",
                                    "needs": ["list available watch models"], "product_names": [],
                                    "product_mentions": ["นาฬิกา"], "category": "smart watch",
@@ -678,7 +678,7 @@ class IntentFlowTests(unittest.TestCase):
 
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_search", "topic": "watch inventory",
                                    "needs": ["list available watch models"], "product_names": [],
                                    "category": "smart watch", "list_all": True,
@@ -711,7 +711,7 @@ class IntentFlowTests(unittest.TestCase):
 
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_search", "topic": "store inventory",
                                    "needs": ["categories and counts"], "product_names": [],
                                    "category": None, "list_all": True, "unresolved": False})
@@ -738,7 +738,7 @@ class IntentFlowTests(unittest.TestCase):
 
     def test_category_list_uses_category_from_another_duplicate_kb_row(self):
         def generate(key, prompt):
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_search", "topic": "watch inventory",
                                    "needs": ["all watches"], "product_names": [],
                                    "category": "smart watch", "list_all": True,
@@ -761,7 +761,7 @@ class IntentFlowTests(unittest.TestCase):
 
     def test_conflicting_duplicate_categories_stay_unclassified_across_requests(self):
         def generate(key, prompt):
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_search", "topic": "category inventory",
                                    "needs": ["all products in category"], "product_names": [],
                                    "category": "Pad", "list_all": True, "unresolved": False})
@@ -786,7 +786,7 @@ class IntentFlowTests(unittest.TestCase):
                      "category": "smart watch", "source": {}} for index in range(14)]
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_search", "topic": "watch inventory", "needs": ["list watches"],
                                    "product_names": [], "category": "smart watch", "list_all": True,
                                    "unresolved": False})
@@ -802,7 +802,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_search", "topic": "running watch", "needs": ["GPS"],
                     "product_names": [], "category": "smart watch", "list_all": False, "unresolved": False})
             if "Find products in this one store" in prompt:
@@ -831,7 +831,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "comparison", "topic": "battery", "needs": ["battery life"],
                                    "product_names": ["Black Shark GS3 Ultra"], "unresolved": False})
             return "| รายการ | Black Shark GS3 | Black Shark GS3 Ultra |\n|---|---|---|\n| แบต | 21 วัน | 18 วัน |"
@@ -868,7 +868,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_info", "topic": "box contents", "needs": ["package contents"],
                     "product_names": ["Black Shark GS3"], "unresolved": False})
             return "ตรวจสอบรายการในกล่องก่อนสั่งซื้อครับ"
@@ -893,7 +893,7 @@ class IntentFlowTests(unittest.TestCase):
 
     def test_unselected_faqs_are_not_shown_as_answer_sources(self):
         def generate(key, prompt):
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_info", "topic": "box contents", "needs": ["package contents"],
                     "product_names": ["Black Shark GS3"], "unresolved": False})
             if "Select every FAQ" in prompt:
@@ -915,7 +915,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "compatibility", "topic": "swimming", "needs": ["can swim"],
                     "product_names": [], "unresolved": False})
             return "รุ่นนี้มีข้อมูลการกันน้ำจากรายการสินค้าและข้อมูลรุ่นครับ"
@@ -932,7 +932,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_info", "topic": "display", "needs": ["display size"],
                     "product_names": ["Black Shark S3"], "unresolved": False})
             return "การ์ดนี้ระบุชื่อ Black Shark S3 Special Edition แต่ไม่มีขนาดจอในข้อมูลรายการครับ"
@@ -950,7 +950,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_info", "topic": "product card", "needs": ["what is this"],
                                    "product_names": [], "unresolved": False})
             return "การ์ดนี้เป็นรายการแท็บเล็ต Pad 7 ครับ"
@@ -975,7 +975,7 @@ class IntentFlowTests(unittest.TestCase):
                "source": {"file": "faq.xlsx", "cell": "C36"}}
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "troubleshooting", "topic": "stuck button", "needs": ["reset steps"],
                     "product_names": [], "unresolved": False})
             if "Select every FAQ" in prompt:
@@ -994,7 +994,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_info", "topic": "global version", "needs": ["version"],
                     "product_names": ["Black Shark T23", "Black Shark GS3 Ultra"], "unresolved": False})
             return "ข้อมูลเอกสารระบุชื่อรุ่นแยกตามรายการครับ"
@@ -1020,7 +1020,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "compatibility", "topic": "LINE calling", "needs": ["LINE calls on iOS"],
                                    "product_names": ["Black Shark RUN"], "unresolved": False})
             if "Select every FAQ" in prompt:
@@ -1057,7 +1057,7 @@ class IntentFlowTests(unittest.TestCase):
 
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "compatibility", "topic": "iPhone Duo charger compatibility",
                                    "needs": ["whether the charger works with iPhone Duo"],
                                    "product_names": ["CUKTECH AD1404T"], "faq_question": False,
@@ -1114,7 +1114,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "store_support", "topic": "warranty", "needs": ["warranty period"],
                                    "product_names": ["Black Shark GS3"], "unresolved": False})
             if "Select every FAQ" in prompt:
@@ -1137,7 +1137,7 @@ class IntentFlowTests(unittest.TestCase):
 
     def test_tax_invoice_without_relevant_faq_handoffs_with_explanation(self):
         def generate(key, prompt):
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "store_support", "topic": "tax invoice",
                                    "needs": ["tax invoice"], "product_names": [], "unresolved": False})
             return '{"indices": []}'
@@ -1152,7 +1152,7 @@ class IntentFlowTests(unittest.TestCase):
 
     def test_missing_requested_fact_in_kb_returns_handoff_reason(self):
         def generate(key, prompt):
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_info", "topic": "display refresh rate",
                     "needs": ["refresh rate"], "product_names": ["Model A"], "unresolved": False})
             if "HANDOFF_REASON" in prompt:
@@ -1174,7 +1174,7 @@ class IntentFlowTests(unittest.TestCase):
 
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_info", "topic": "Bluetooth version", "needs": ["Bluetooth version"],
                                    "product_names": ["Black Shark T18"], "unresolved": False})
             if "ANSWER REVIEW" in prompt:
@@ -1197,7 +1197,7 @@ class IntentFlowTests(unittest.TestCase):
 
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "store_support", "topic": "formal platform dispute",
                     "needs": ["staff review"], "product_names": [], "unresolved": False,
                     "admin_handoff_reason": "legal_or_platform_dispute"})
@@ -1216,7 +1216,7 @@ class IntentFlowTests(unittest.TestCase):
 
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "troubleshooting", "topic": "device problem",
                     "needs": ["identify affected model"], "product_names": [], "unresolved": False,
                     "admin_handoff_reason": "clarification_unresolved"})
@@ -1236,7 +1236,7 @@ class IntentFlowTests(unittest.TestCase):
 
     def test_store_support_handoff_keeps_canonical_intent_and_records_case(self):
         def generate(key, prompt):
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "store_support", "topic": "refund", "needs": ["refund request"],
                                    "product_names": ["Black Shark GS3"], "unresolved": False})
             if "Select every FAQ" in prompt:
@@ -1342,7 +1342,7 @@ class IntentFlowTests(unittest.TestCase):
 
             def generate(key, prompt):
                 prompts.append(prompt)
-                if "Return ONLY JSON with keys: intent" in prompt:
+                if "Return ONLY JSON with keys in this order: open_request" in prompt:
                     return json.dumps({"intent": "comparison", "topic": "differences", "needs": ["differences"],
                                        "product_names": [item["name"] for item in products], "unresolved": False,
                                        **({} if single_point is None else {"single_point_comparison": single_point})})
@@ -1377,7 +1377,7 @@ class IntentFlowTests(unittest.TestCase):
 
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "troubleshooting", "topic": "screen problem",
                                    "needs": ["screen troubleshooting"], "product_names": [],
                                    "product_mentions": [], "unresolved": True})
@@ -1425,7 +1425,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "troubleshooting", "topic": "LINE call not showing", "needs": ["check call settings"],
                                    "product_names": ["Black Shark RUN"], "unresolved": False})
             if "Select every FAQ" in prompt:
@@ -1448,7 +1448,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "troubleshooting", "topic": "phone connection", "needs": ["connection steps"],
                                    "product_names": ["BLACK SHARK RUN"], "unresolved": False})
             if "Select every FAQ" in prompt:
@@ -1473,7 +1473,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "troubleshooting", "topic": "device issue", "needs": ["fix"],
                                    "product_names": ["PureLoop"], "unresolved": False})
             return json.dumps({"answer": "ข้อมูลร้านไม่มีวิธีแก้ปัญหานี้ครับ",
@@ -1490,7 +1490,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_info", "topic": "refresh rate", "needs": ["refresh rate"],
                                    "product_names": ["Black Shark GS3 Ultra"], "unresolved": False})
             return json.dumps({"answer": "ข้อมูลระบุ 30Hz และ 60Hz ต่างกัน จึงยังยืนยันค่ารีเฟรชเรตไม่ได้ครับ",
@@ -1512,7 +1512,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "image_understanding", "topic": "guitar sheet music", "needs": ["react to image"],
                                    "product_names": [], "unresolved": False})
             return "ดูเหมือนกำลังซ้อมกีตาร์อยู่เลยครับ"
@@ -1525,7 +1525,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "compatibility", "topic": "swimming", "needs": ["swimming suitability"],
                                    "product_names": ["Black Shark GS3 Ultra"], "unresolved": False})
             return "ใส่ว่ายน้ำได้ครับ GS3 Ultra มีโหมดว่ายน้ำและกันน้ำ 5ATM ตามข้อมูลร้าน"
@@ -1543,7 +1543,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "comparison", "topic": "battery life", "needs": ["which lasts longer"],
                                    "product_names": ["Black Shark GS3", "Black Shark GS3 Ultra"], "unresolved": False})
             if "COMPARISON TABLE REFORMAT" in prompt:
@@ -1564,7 +1564,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_search", "topic": "exercise watch",
                                    "needs": ["GPS", "Strava", "blood pressure"], "product_names": [], "unresolved": False})
             if "Find products in this one store" in prompt:
@@ -1583,7 +1583,7 @@ class IntentFlowTests(unittest.TestCase):
 
     def test_troubleshooting_chooses_faq_from_product_context(self):
         def generate(key, prompt):
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "troubleshooting", "topic": "charging issue", "needs": ["fix charging"],
                                    "product_names": ["Black Shark GS3"], "unresolved": False})
             if "Select every FAQ" in prompt:
@@ -1601,7 +1601,7 @@ class IntentFlowTests(unittest.TestCase):
     def test_long_faq_model_name_stays_with_the_most_specific_product(self):
         selected_options = []
         def generate(key, prompt):
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "troubleshooting", "topic": "charging", "needs": ["fix charging"],
                                    "product_names": ["Black Shark S3 Classic"], "unresolved": False})
             if "Select every FAQ" in prompt:
@@ -1624,7 +1624,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "image_understanding", "topic": "screen damage",
                                    "needs": ["describe screen"], "product_names": [], "unresolved": False})
             return "จากภาพ หน้าจอมีเส้นสีขาวพาดอยู่ครับ"
@@ -1638,7 +1638,7 @@ class IntentFlowTests(unittest.TestCase):
         prompts = []
         def generate(key, prompt):
             prompts.append(prompt)
-            if "Return ONLY JSON with keys: intent" in prompt:
+            if "Return ONLY JSON with keys in this order: open_request" in prompt:
                 return json.dumps({"intent": "product_info", "topic": "refresh rate", "needs": ["display refresh rate"],
                                    "product_names": ["Black Shark GS3 Ultra"], "unresolved": False})
             return "ข้อมูล GS3 Ultra ขัดกันครับ จุดหนึ่งบอก 60Hz แต่อีกจุดบอก 30Hz จึงยังยืนยันค่าไม่ได้"

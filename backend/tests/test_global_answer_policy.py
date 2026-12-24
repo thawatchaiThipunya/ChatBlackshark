@@ -448,3 +448,22 @@ def test_asking_for_a_part_without_an_owned_device_searches_the_catalog():
 
 def test_a_brand_wide_speed_entry_does_not_confirm_a_model():
     assert "brand-wide entry does not name the model" in CHARGING_VERDICT_RULE
+
+
+@pytest.mark.parametrize("open_request,continues,intent,expected", [
+    ("tax_invoice_request", True, "shipping_policy", "tax_invoice_request"),
+    ("warranty_claim", True, "order_status", "warranty_claim"),
+    ("tax_invoice_request", False, "shipping_policy", "shipping_policy"),
+    ("tax_invoice_request", True, "acknowledgement", "acknowledgement"),
+    ("repair", True, "troubleshooting", "troubleshooting"),
+    (None, True, "shipping_policy", "shipping_policy"),
+    ("something_else", True, "shipping_policy", "shipping_policy"),
+])
+def test_follow_up_keeps_the_topic_staff_are_already_handling(open_request, continues, intent, expected):
+    answerer = GeminiAnswerer(RuntimeStore([]))
+    reply = json.dumps({"open_request": open_request, "continues_open_request": continues, "topic": "ระยะเวลา",
+                        "intent": intent, "needs": [], "product_names": []}, ensure_ascii=False)
+    with patch.object(answerer, "_call", return_value=(reply, "llm_grounded")):
+        plan, reason = answerer.extract_intent("นานจังเลยอะตั้ง 30 วัน", [], [])
+
+    assert (plan["intent"], reason) == (expected, "intent_resolved")
