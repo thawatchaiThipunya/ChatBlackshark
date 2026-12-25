@@ -982,7 +982,9 @@ class GeminiAnswerer:
         for index, item in enumerate(candidates):
             text = (str(item.get("question") or "")[:700], str(item.get("answer") or "")[:700])
             models_by_text.setdefault(text, []).append([index, str(item.get("model_name") or "")[:240]])
-        options = [{"issue": issue, "resolution": resolution, "models": models}
+        # Share one text budget: every question stays visible, and answers are shortened only in a long list.
+        answer_limit = max(0, 40000 - sum(len(issue) for issue, _ in models_by_text)) // len(models_by_text)
+        options = [{"issue": issue, "resolution": resolution[:answer_limit], "models": models}
                    for (issue, resolution), models in models_by_text.items()]
         prompt = (
             "Select every FAQ that actually answers the customer's current need or provides directly relevant evidence. "
@@ -1988,6 +1990,24 @@ class ProductChatEngine:
             names = card_models
         elif not names and active_product:
             names = [active_product]
+        if intent == "product_info" and category and all(
+                catalog[name].get("category") not in (None, category) for name in names):
+            # The customer asks about another type of item than the products named, such as an accessory of the device.
+            faq_topics: dict[str, dict[str, None]] = {}
+            faq_labels = _products_by_faq_label(data.get("faqs", []), catalog, match_category_aliases=True)
+            for faq in data.get("faqs", []):
+                for name in faq_labels[str(faq.get("model_name") or "")]:
+                    faq_topics.setdefault(name, {})[f"FAQ: {faq.get('question') or ''}"] = None
+            of_type = [item for item in inventory_catalog if item.get("category") == category]
+            found, _ = self.answerer.select_products(
+                f"{question}\n\nReturn only the one item this question is about, judging from HISTORY. "
+                "Return no match when it could be several items.\n"
+                f"HISTORY: {json.dumps(_safe_history(history)[-4:], ensure_ascii=False)}",
+                needs, [{**item, "description": "\n".join([*faq_topics.get(item["name"], ()),
+                                                           str(item.get("description") or "")])}
+                        for item in [*(catalog[name] for name in names), *of_type]])
+            if found and len(found) == 1:
+                names = list(dict.fromkeys([*found, *names]))
         analysis = {"intent": intent, "topic": plan["topic"], "needs": needs,
                     "product_names": names, "category": plan.get("category"),
                     "product_mentions": plan.get("product_mentions", []),
@@ -2550,14 +2570,12 @@ class ProductChatEngine:
                 if same_category_names:
                     search_catalog = [item for item in search_catalog if item.get("name") in same_category_names]
             search_text = " ".join([question, *needs]).casefold()
-            keywords = {word for word in _identity_words(search_text) if len(word) > 1}
             versioned_terms = re.findall(r"\b[a-z][a-z-]*\s*\d+\.\d+\b", search_text)
             versioned_terms = {re.sub(r"\s+", "", term) for term in versioned_terms}
 
-            def relevance(text: str) -> tuple[int, int]:
+            def names_version(text: str) -> bool:
                 compact = re.sub(r"\s+", "", text.casefold())
-                return (sum(term in compact for term in versioned_terms),
-                        sum(word in text.casefold() for word in keywords))
+                return any(term in compact for term in versioned_terms)
 
             def search_evidence(candidates):
                 search_products = {item["name"]: catalog[item["name"]] for item in candidates}
@@ -2574,15 +2592,15 @@ class ProductChatEngine:
                                 if "linked_faqs" not in product:
                                     product = search_products[name] = {**product, "linked_faqs": []}
                                 product["linked_faqs"].append(faq)
-                    ranked_faqs = sorted(faq_groups, key=lambda key: relevance(" ".join(key)), reverse=True)[:48]
-                    if ranked_faqs:
-                        options = [faq_groups[key][0][0] for key in ranked_faqs]
+                    if faq_groups:
+                        faq_texts = list(faq_groups)
+                        options = [rows[0][0] for rows in faq_groups.values()]
                         indexes, _ = self.answerer.select_faqs(question, options, history, needs, limit=12)
                         selected_indexes = set(indexes or [])
                         # Exact version matches are worth showing even if FAQ selection misses them.
-                        selected_indexes.update(i for i, key in enumerate(ranked_faqs) if relevance(" ".join(key))[0])
+                        selected_indexes.update(i for i, key in enumerate(faq_texts) if names_version(" ".join(key)))
                         for index in sorted(selected_indexes, reverse=True):
-                            faq_question, faq_answer = ranked_faqs[index]
+                            faq_question, faq_answer = faq_texts[index]
                             faq_sources = {}
                             for faq, model_names in faq_groups[(faq_question, faq_answer)]:
                                 for name in model_names:
@@ -2603,7 +2621,7 @@ class ProductChatEngine:
             def selection_candidates(products):
                 candidates = list(products.values())
                 if versioned_terms:
-                    exact_evidence = [item for item in candidates if relevance(str(item.get("description") or ""))[0]]
+                    exact_evidence = [item for item in candidates if names_version(str(item.get("description") or ""))]
                     if exact_evidence:
                         return exact_evidence
                 return candidates
