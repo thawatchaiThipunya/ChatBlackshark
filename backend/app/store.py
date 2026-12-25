@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import time
@@ -42,7 +43,7 @@ class SupabaseStore:
     def _request(self, path: str, payload: dict[str, Any] | None = None) -> Any:
         if not self.url or not self.publishable_key:
             raise RuntimeError("Supabase is not configured")
-        headers = {"apikey": self.publishable_key, "Accept": "application/json"}
+        headers = {"apikey": self.publishable_key, "Accept": "application/json", "Accept-Encoding": "gzip"}
         data = None
         if payload is not None:
             data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -50,6 +51,8 @@ class SupabaseStore:
         request = urllib.request.Request(self.url + "/rest/v1/" + path, data=data, headers=headers,
                                          method="POST" if data is not None else "GET")
         with urllib.request.urlopen(request, timeout=12) as response:
+            if response.headers.get("Content-Encoding") == "gzip":
+                return json.loads(gzip.decompress(response.read()))
             return json.load(response)
 
     def knowledge(self) -> dict[str, Any]:
@@ -161,24 +164,21 @@ class SupabaseStore:
             file_name = source.get("file") if isinstance(source, dict) else None
             return isinstance(file_name, str) and file_name in allowed_files
 
-        products = []
-        faqs = []
-        for file_name in scope["files"]:
-            file_filter = "source->>file=eq." + urllib.parse.quote(file_name, safe="")
-            for table, columns, target in (
-                ("bot_products", "name,description,source,category,brand,brand_source,item_ids", products),
-                ("bot_faqs", "model_name,question,answer,source", faqs),
-            ):
-                offset = 0
-                while True:
-                    rows = self._request(
-                        f"{table}?select={columns}&{file_filter}&order=source_index.asc"
-                        f"&limit=1000&offset={offset}"
-                    )
-                    target.extend(row for row in rows if isinstance(row, dict) and belongs(row))
-                    if not rows:
-                        break
-                    offset += len(rows)
+        quoted_files = ('"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"' for name in scope["files"])
+        file_filter = "source->>file=" + urllib.parse.quote(f"in.({','.join(quoted_files)})", safe="")
+
+        def load(table: str, columns: str) -> list[dict[str, Any]]:
+            rows: list[dict[str, Any]] = []
+            offset = 0
+            while page := self._request(f"{table}?select={columns}&{file_filter}&order=source_index.asc"
+                                        f"&limit=1000&offset={offset}"):
+                rows.extend(row for row in page if isinstance(row, dict) and belongs(row))
+                offset += len(page)
+            # Rows keep the order the files are attached in, then their order inside the file.
+            return sorted(rows, key=lambda row: scope["files"].index(row["source"]["file"]))
+
+        products = load("bot_products", "name,description,source,category,brand,brand_source,item_ids")
+        faqs = load("bot_faqs", "model_name,question,answer,source")
         seen_records: set[tuple[str, str, str, str]] = set()
         unique_products = []
         for row in products:

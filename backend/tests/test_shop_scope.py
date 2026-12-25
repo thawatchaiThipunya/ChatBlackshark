@@ -1,4 +1,9 @@
+import gzip
+import io
+import json
 import unittest
+import urllib.parse
+from unittest.mock import patch
 
 from backend.app.store import SupabaseStore
 
@@ -66,6 +71,40 @@ class ShopScopeTests(unittest.TestCase):
         self.assertEqual(knowledge["products"][0]["item_ids"], ["0"])
         self.assertTrue(all(row["source"]["file"] == "cuktech.xlsx" for row in knowledge["products"]))
         self.assertTrue(all("cuktech.xlsx" in path for path in requested))
+
+    def test_all_files_of_a_shop_load_together_in_the_order_they_are_attached(self):
+        files = ["z (1), final.xlsx", "a.xlsx", 'say "hi".xlsx']
+        rows = [{"name": f"item {i}", "source": {"file": files[-1 - i % 3]}} for i in range(9)]
+        store = SupabaseStore(url="https://example.supabase.co", publishable_key="test")
+        store.resolve_shop_scope = lambda platform, shop_id: {
+            "platform": platform, "shop_id": shop_id, "shop_name": "Shop", "files": files}
+        requested = []
+
+        def request(path, payload=None):
+            requested.append(path)
+            query = urllib.parse.parse_qs(path.split("?")[1])
+            self.assertEqual(query["source->>file"],
+                             ['in.("z (1), final.xlsx","a.xlsx","say \\"hi\\".xlsx")'])
+            return rows[int(query["offset"][0]):]
+
+        store._request = request
+        _, knowledge = store.knowledge_for_shop("shopee", "123")
+
+        expected = [row for file in files for row in rows if row["source"]["file"] == file]
+        self.assertEqual(knowledge["products"], expected)
+        self.assertEqual(knowledge["faqs"], expected)
+        self.assertEqual(len(requested), 4)  # one page and one empty page per table, whatever the file count
+
+    def test_compressed_and_plain_responses_are_both_read(self):
+        store = SupabaseStore(url="https://example.supabase.co", publishable_key="test")
+        body = json.dumps([{"name": "ไส้กรอง"}], ensure_ascii=False).encode()
+        for headers, sent in (({"Content-Encoding": "gzip"}, gzip.compress(body)), ({}, body)):
+            with self.subTest(headers=headers):
+                response = io.BytesIO(sent)
+                response.headers = headers
+                with patch("urllib.request.urlopen", return_value=response) as urlopen:
+                    self.assertEqual(store._request("bot_products?select=name"), [{"name": "ไส้กรอง"}])
+                self.assertEqual(urlopen.call_args.args[0].get_header("Accept-encoding"), "gzip")
 
     def test_knowledge_is_filtered_by_platform_shop_and_attached_source_file(self):
         store = SupabaseStore(url="https://example.supabase.co", publishable_key="test")

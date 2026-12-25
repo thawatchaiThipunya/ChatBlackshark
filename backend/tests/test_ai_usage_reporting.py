@@ -18,6 +18,8 @@ from backend.app.openrouter import complete
 
 
 class FakeResponse(io.BytesIO):
+    headers = {}
+
     status = 200
 
     def __init__(self, payload):
