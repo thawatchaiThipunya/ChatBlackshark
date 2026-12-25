@@ -11,6 +11,8 @@ ORDER_EVIDENCE = r"เลข(?:ที่)?(?:คำสั่งซื้อ|อ�
 
 def requested_case_details(text: str) -> set[str]:
     text = text.split(WARRANTY_TERMS_HEADING)[0]
+    # A request often lists its details below it, one per line: read the list as part of the request.
+    text = re.sub(r"\n\s*(?:\d+[.)]|[-•*])\s*", " ", text)
     requests = re.findall(
         r"(?:รบกวน|กรุณา|ขอ(?!บคุณ|บใจ)(?:ทราบ|ข้อมูล|ให้)?|ช่วย)\s*"
         r"(?:แจ้ง|ส่ง|แนบ|ระบุ|บอก|ถ่าย)?\s*([^.!?\n]{1,140})",
