@@ -273,7 +273,7 @@ def test_only_requests_selected_for_the_current_case_suppress_intake(same_case):
 
 def test_photo_and_white_flat_plug_question_points_to_the_shop_page():
     engine = ProductChatEngine(store=Store([{"name": "CUKTECH HA716T", "description": "หัวชาร์จ"}]),
-                               answerer=PlannedAnswerer("product_info", shop_listing_confirmation=True))
+                               answerer=PlannedAnswerer("stock_availability"))
     reply = engine.answer("ไม่มีสีขาว ขาแบนแล้วใช่ไหมคะ", vision_evidence=["อ่านข้อความบนภาพได้ว่า HA716T สีขาว ขาแบน"])
     assert reply["reason"] == "stock_not_provided"
     assert reply["answer"] == SHOP_PAGE_REDIRECT

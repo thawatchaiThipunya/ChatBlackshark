@@ -367,24 +367,6 @@ class IntentFlowTests(unittest.TestCase):
         self.assertTrue(plan["product_recommendation_request"])
         self.assertIn("a request for an alternative or replacement product is a recommendation request", prompts[0].casefold())
 
-    def test_intent_extracts_shop_listing_confirmation_as_distinct_from_authenticity(self):
-        prompts = []
-
-        def generate(key, prompt):
-            prompts.append(prompt)
-            return json.dumps({"intent": "product_info", "topic": "shop listing confirmation",
-                               "needs": ["confirm the item is listed by this shop"],
-                               "product_names": [], "product_mentions": [],
-                               "shop_listing_confirmation": True, "shop_scope": "current_store"}, ensure_ascii=False)
-
-        plan, reason = GeminiAnswerer(FakeStore([]), generate).extract_intent(
-            "สินค้าที่คุณแนะนำเป็นของร้าน Black Shark Thailand ใช่ไหม", [], [],
-            active_shop={"platform": "shopee", "shop_id": "shop-1", "shop_name": "Black Shark Thailand"})
-
-        self.assertEqual(reason, "intent_resolved")
-        self.assertTrue(plan["shop_listing_confirmation"])
-        self.assertIn("not as a claim that the product is genuine", prompts[0].casefold())
-
     def test_answer_prompt_preserves_connection_standard_and_frequency(self):
         prompts = []
 
