@@ -2010,8 +2010,10 @@ class ProductChatEngine:
                 catalog[name].get("category") not in (None, category) for name in names):
             # The customer asks about another type of item than the products named, such as an accessory of the device.
             of_type = [item for item in inventory_catalog if item.get("category") == category]
-            found, _ = self.answerer.select_products(
-                question, needs, [*(catalog[name] for name in names), *of_type], history=history or [])
+            found = [item["name"] for item in of_type if item["name"] in plan["product_names"]]
+            if len(found) != 1:
+                found, _ = self.answerer.select_products(
+                    question, needs, [*(catalog[name] for name in names), *of_type], history=history or [])
             if found and len(found) == 1:
                 names = list(dict.fromkeys([*found, *names]))
         analysis = {"intent": intent, "topic": plan["topic"], "needs": needs,
