@@ -124,6 +124,30 @@ def test_a_named_product_of_the_asked_type_needs_no_lookup():
     assert answerer.looked_up is None
 
 
+@pytest.mark.parametrize("device,device_type,item,item_type", ITEM_TYPES)
+def test_an_accessory_the_ai_named_is_kept_when_the_customer_also_names_the_device(device, device_type, item, item_type):
+    # "What is the case of Buds made of?" names the earbuds word for word, and that used to drop the case.
+    answerer = LookupAnswerer("product_info", finds=[device], product_names=[item], product_mentions=[device],
+                              category=item_type)
+
+    ProductChatEngine(store=Store(shop(device, device_type, item, item_type)), answerer=answerer).answer(
+        f"{item_type} ของ {device} ทำจากวัสดุอะไร")
+
+    assert f"ข้อมูลของ {item}" in answerer.evidence
+    assert answerer.looked_up is None
+
+
+def test_the_product_the_customer_names_still_beats_a_similar_one_the_ai_named():
+    products = [*shop(*ITEM_TYPES[1]), {"name": "Acme Buds Pro", "category": "หูฟัง", "description": "ข้อมูลของรุ่นโปร"}]
+    answerer = LookupAnswerer("product_info", product_names=["Acme Buds Pro"], product_mentions=["Acme Buds"],
+                              category="หูฟัง")
+
+    ProductChatEngine(store=Store(products), answerer=answerer).answer("Acme Buds ใช้ได้กี่ชั่วโมง")
+
+    assert "ข้อมูลของ Acme Buds" in answerer.evidence
+    assert "ข้อมูลของรุ่นโปร" not in answerer.evidence
+
+
 def test_the_customer_is_asked_when_several_items_could_be_meant():
     finds = ["Acme Strap", "Acme Strap รุ่นอื่น"]
     answerer = LookupAnswerer("product_info", finds=finds, product_names=[], category="สายนาฬิกา")
