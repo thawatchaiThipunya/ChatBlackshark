@@ -124,6 +124,11 @@ UNKNOWN_PRODUCT_CARD_GREETING = (
     "สวัสดีครับ ไม่ทราบว่าต้องการสอบถามข้อมูลเพิ่มเติมสินค้ารุ่นใดในด้านไหนครับ "
     "เช่น รายละเอียดสินค้า วิธีใช้งาน หรือการใช้งานร่วมกับอุปกรณ์อื่นครับ"
 )
+OPTION_RULE = (
+    "When one record lists several options (such as a color, size, or edition) with what each one fits, "
+    "each option line is complete on its own: offer only options whose own line names the customer's model or use, "
+    "with the name written there. Never combine an option name from one line with a model from another line. "
+)
 CASE_HANDOFF_ACK = "เดี๋ยวผมรีบประสานทีมแอดมินให้ดูแลต่อครับ"
 INSPECTION_FEE = ("กรณีที่ต้องส่งสินค้าให้ร้านตรวจสอบ หรือร้านส่งสินค้าคืนหลังตรวจสอบ "
                   "ลูกค้าเป็นผู้รับผิดชอบค่าขนส่งเที่ยวละ 50 บาท สำหรับแต่ละเที่ยวที่ต้องส่งครับ")
@@ -1183,7 +1188,8 @@ class GeminiAnswerer:
             "Recommend the better fit for the customer's stated priority when the facts support it. "
             "If a compared fact is absent, write ไม่พบข้อมูล in that cell instead of guessing. "
             "Keep every fact, number, and accessory attached to the exact product record where it appears; never transfer it across model blocks. "
-            "Only claim an accessory is included when that product's own package contents list it. "
+            + OPTION_RULE
+            + "Only claim an accessory is included when that product's own package contents list it. "
             "For product search, recommend supported matches. State any unmet needs and verify exact versions from SOURCE. "
             "A short recommendation set is not the complete store inventory. Never describe its size as the total "
             "number of products unless SOURCE explicitly supplies a CATEGORY INVENTORY count. "
@@ -1271,7 +1277,8 @@ class GeminiAnswerer:
                 "part of the question. Restore a relevant documented value omitted from the draft instead of merely polishing it. "
                 "Use only the current shop's supplied Supabase product and FAQ evidence; never import a known spec from another "
                 "item, variant, shop, or model memory. Verify each value together with its unit, subject and condition. "
-                "When the customer explicitly names a variant, evidence from another variant cannot support either a yes or a no. "
+                + OPTION_RULE
+                + "When the customer explicitly names a variant, evidence from another variant cannot support either a yes or a no. "
                 "If only a different variant documents the feature, say the requested variant cannot be confirmed. "
                 "For a direct yes/no or suitability question, the final answer must begin with a clear, source-supported verdict "
                 "(ได้/รองรับ, ไม่ได้/ไม่รองรับ, or ยังยืนยันไม่ได้), followed by the relevant evidence; never leave the customer "

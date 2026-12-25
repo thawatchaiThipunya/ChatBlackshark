@@ -4,8 +4,8 @@ import pytest
 from unittest.mock import patch
 
 from backend.app import main
-from backend.app.engine_v2 import (CABLE_MATCH_RULE, CHARGING_VERDICT_RULE, SHOP_PAGE_REDIRECT, WARRANTY_TERMS,
-                                   GeminiAnswerer, ProductChatEngine, _repeats_recent_answer)
+from backend.app.engine_v2 import (CABLE_MATCH_RULE, CHARGING_VERDICT_RULE, OPTION_RULE, SHOP_PAGE_REDIRECT,
+                                   WARRANTY_TERMS, GeminiAnswerer, ProductChatEngine, _repeats_recent_answer)
 from backend.app.history_context import requested_case_details
 from backend.tests.test_customer_service_routes import PlannedAnswerer, Store
 
@@ -269,6 +269,34 @@ def test_only_requests_selected_for_the_current_case_suppress_intake(same_case):
     assert "CASE_REQUESTS" in classify.call_args.args[0]
     assert reply["handoff_reason"] == "warranty_claim_requested"
     assert bool(reply.get("handoff_acknowledgement_only")) is same_case
+
+
+def test_follow_up_on_a_claim_does_not_send_the_same_list_again():
+    asked = ("รบกวนขอข้อมูลเพิ่มเติมเพื่อใช้ในการตรวจสอบปัญหาที่เกิดขึ้นหน่อยนะครับ\n\n1. ชื่อ-นามสกุล\n"
+             "2. เบอร์โทรติดต่อกลับ (รูปแบบ 0XX-XXXXXXX)\n3. เลขออเดอร์\n4. อาการที่พบ\n"
+             "5. ภาพหรือวิดีโอแสดงอาการเสียหาย\n\nตอนนี้ผมได้ทำการส่งเรื่องให้แอดมินดูแลต่อแล้วครับ")
+    engine = ProductChatEngine(store=Store([]), answerer=PlannedAnswerer("warranty_claim"))
+    reply = engine.answer("นานจัง ต้องรอกี่วันครับ", history=[
+        {"role": "user", "content": "หูฟังเปิดไม่ติดครับ ขอเคลม"}, {"role": "assistant", "content": asked}])
+    assert reply["handoff_reason"] == "warranty_claim_requested"
+    assert reply["handoff_acknowledgement_only"] is True
+
+
+@pytest.mark.parametrize("intent", ["product_search", "product_info", "compatibility"])
+def test_writing_and_review_both_keep_an_option_with_its_own_line(intent):
+    store = Store([])
+    store.runtime_config = lambda: {}
+    answerer = GeminiAnswerer(store)
+    prompts = []
+
+    def call(prompt, *_, **__):
+        prompts.append(prompt)
+        return '{"answer":"มีสีเทาครับ","handoff_reason":"none"}', "llm_grounded"
+
+    with patch.object(answerer, "_call", side_effect=call):
+        answerer.answer("มีของ Air 4 ไหม", "สีเทา (Air 4)\nสีส้ม (4 Lite)", intent=intent)
+    assert len(prompts) == 2
+    assert all(OPTION_RULE in prompt for prompt in prompts)
 
 
 def test_photo_and_white_flat_plug_question_points_to_the_shop_page():
