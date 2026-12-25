@@ -64,7 +64,7 @@ def test_the_rules_count_a_swollen_battery_as_a_dangerous_incident():
 def test_a_reply_that_leaves_out_unused_keys_means_the_same_as_the_full_one():
     unused = {
         "staff_requests": [], "requested_brand": None, "brand_alternative_request": False, "excluded_brands": [],
-        "product_recommendation_request": False, "shop_listing_confirmation": False, "requested_price": False,
+        "product_recommendation_request": False, "requested_price": False,
         "price_only": False, "list_all": False, "charging_compatibility": False, "return_tracking_numbers": [],
         "unresolved": False, "requested_store_name": "", "admin_handoff_reason": "none",
         "relevant_case_requests": [], "general_warranty_coverage": False, "single_point_comparison": False,

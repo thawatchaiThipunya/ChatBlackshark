@@ -251,33 +251,12 @@ class EnginePolicyFlowTests(unittest.TestCase):
         self.assertIn("ประเภทสินค้า", reply["answer"])
         self.assertIn("การใช้งาน", reply["answer"])
 
-    def test_shop_listing_confirmation_confirms_listing_without_claiming_authenticity(self):
-        class ListingConfirmationAnswerer(Answerer):
-            def extract_intent(self, *args, **kwargs):
-                return ({"intent": "product_info", "topic": "shop listing confirmation", "needs": [],
-                         "product_names": [], "product_mentions": [], "category": None,
-                         "requested_brand": None, "shop_listing_confirmation": True,
-                         "list_all": False, "unresolved": False, "shop_scope": "current_store",
-                         "requested_store_name": None, "admin_handoff_reason": "none"}, "intent_resolved")
-
-        products = [{"name": "Black Shark GS3", "brand": "Black Shark", "category": "smart watch",
-                     "source": {"file": "shop.xlsx", "row": 1}}]
-        reply = ProductChatEngine(store=Store(products), answerer=ListingConfirmationAnswerer("product_info")) \
-            .answer("สินค้าที่คุณแนะนำเป็นของร้าน Black Shark Thailand ใช่ไหม")
-
-        self.assertEqual(reply["status"], "answered")
-        self.assertEqual(reply["reason"], "shop_listing_confirmed")
-        self.assertIn("รายการสินค้าของร้าน Black Shark", reply["answer"])
-        self.assertIn("คำแนะนำสินค้าในแชทนี้", reply["answer"])
-        self.assertNotIn("ของแท้", reply["answer"])
-        self.assertNotIn("official", reply["answer"].casefold())
-
-    def test_brand_availability_takes_priority_over_conflicting_listing_confirmation(self):
+    def test_brand_the_shop_does_not_carry_is_not_confirmed(self):
         class ConflictingIntentAnswerer(Answerer):
             def extract_intent(self, *args, **kwargs):
                 return ({"intent": "product_search", "topic": "brand availability", "needs": [],
                          "product_names": [], "product_mentions": [], "category": None,
-                         "requested_brand": "Acme", "shop_listing_confirmation": True,
+                         "requested_brand": "Acme",
                          "list_all": False, "unresolved": False, "shop_scope": "current_store",
                          "requested_store_name": None, "admin_handoff_reason": "none"}, "intent_resolved")
 

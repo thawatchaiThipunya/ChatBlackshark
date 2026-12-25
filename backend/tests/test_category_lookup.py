@@ -200,3 +200,14 @@ def test_a_short_faq_list_keeps_its_answers():
     _, listed = faq_prompt(faqs)
 
     assert all(len(row["resolution"]) == 700 for row in listed)
+
+
+@pytest.mark.parametrize("device,device_type,item,item_type", ITEM_TYPES)
+def test_a_side_label_never_replaces_the_answer_to_the_question(device, device_type, item, item_type):
+    # The AI once added this label to a question about a material, and a fixed "yes, from this shop" was sent.
+    answerer = LookupAnswerer("product_info", finds=[item], product_names=[device], category=item_type,
+                              shop_listing_confirmation=True)
+    reply = ProductChatEngine(store=Store(shop(device, device_type, item, item_type)), answerer=answerer) \
+        .answer(f"{item_type}ของ {device} ทำจากอะไร")
+    assert reply["reason"] == "source_match"
+    assert f"ข้อมูลของ {item}" in answerer.evidence
