@@ -85,6 +85,8 @@ The response contains `answer`, `intent`, `reason`, `sources`, `product_cards`, 
 
 Answer responses, including handoffs, return `platform` and the canonical Supabase `shop_id` from the resolved shop. If the request uses a shop alias, the response still returns the canonical ID. This also applies to `/api/engine/test-answer`.
 
+`POST /api/engine/test-answer` also returns how the answer was made, in the shape the Test Chat log panel reads: `steps`, `elapsed` (seconds), `usage` (`prompt`, `output`, `total`), `cost` (USD) and `model`. Each step has `name`, `model`, `tokens_in`, `tokens_out`, `time_s`, `cost_usd`, `cost_thb`, `input` and `output`. AI steps use the same names as the AI usage page, such as `chat.intent`; `shop_data`, `product_card` and `result` are the bot's own steps. Long lists and texts are cut. `/api/engine/answer`, which serves real customers, returns no steps. AI steps are recorded for OpenRouter models only.
+
 When `handoff_acknowledgement_only: true`, keep the returned acknowledgement as the draft and queue the existing handoff for review. This reply does not need an intake playbook or an availability-based rewrite. The flag is used for inspection-shipping fee disputes and for case details the shop has already requested.
 
 For charger compatibility or a charger recommendation backed by partial evidence, `bot_status: "answered"` can accompany `handoff_required: true` and `handoff_reason: "charging_speed_unverified"`. Keep the supported answer as the customer-facing draft and use the existing review flow to follow up on the unverified fast-charging details.

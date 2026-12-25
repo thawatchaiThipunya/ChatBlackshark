@@ -14,9 +14,8 @@ class LookupAnswerer(PlannedAnswerer):
         super().__init__(intent, **plan)
         self.finds, self.looked_up, self.offered = list(finds), None, None
 
-    def select_products(self, question, needs, products):
-        self.looked_up, self.lookup_question = [item["name"] for item in products], question
-        self.facts = {item["name"]: item["description"] for item in products}
+    def select_products(self, question, needs, products, *, history=None):
+        self.looked_up, self.lookup_history = [item["name"] for item in products], history
         return self.finds, "products_selected"
 
     def select_faqs(self, question, faqs, *args, **kwargs):
@@ -50,7 +49,7 @@ def test_a_question_about_an_accessory_is_answered_from_the_accessory(device, de
         "ทำจากวัสดุอะไรครับ", history=history)
 
     assert answerer.looked_up == [device, item, f"{item} รุ่นอื่น"]
-    assert history[0]["content"] in answerer.lookup_question
+    assert answerer.lookup_history == history
     assert result["status"] == "answered"
     assert f"ข้อมูลของ {item}" in answerer.evidence
     assert f"ข้อมูลของ {device}" in answerer.evidence
@@ -68,8 +67,7 @@ def test_an_item_the_ai_did_not_name_is_found_by_its_type(device, device_type, i
 
 
 @pytest.mark.parametrize("device,device_type,item,item_type", ITEM_TYPES)
-def test_the_lookup_shows_which_questions_each_item_has_answers_for(device, device_type, item, item_type):
-    # The answer is often only in an FAQ, so the product text alone gives the AI no reason to choose the item.
+def test_an_answer_that_is_only_in_an_faq_reaches_the_reply(device, device_type, item, item_type):
     faqs = [{"model_name": item, "question": "ใช้ได้กี่เดือน", "answer": "6 ถึง 12 เดือน"},
             {"model_name": device, "question": "เปิดเครื่องยังไง", "answer": "กดปุ่มค้าง"}]
     answerer = LookupAnswerer("product_info", finds=[item], product_names=[device], category=item_type)
@@ -77,11 +75,36 @@ def test_the_lookup_shows_which_questions_each_item_has_answers_for(device, devi
     ProductChatEngine(store=Store(shop(device, device_type, item, item_type), faqs), answerer=answerer).answer(
         "ต้องเปลี่ยนเมื่อไหร่")
 
-    assert "ใช้ได้กี่เดือน" in answerer.facts[item] and f"ข้อมูลของ {item}" in answerer.facts[item]
-    assert "ใช้ได้กี่เดือน" not in answerer.facts[device]
-    assert "เปิดเครื่องยังไง" in answerer.facts[device]
-    assert "FAQ" not in answerer.facts[f"{item} รุ่นอื่น"]
     assert "6 ถึง 12 เดือน" in answerer.evidence
+
+
+def product_prompt(**options):
+    prompts = []
+    answerer = GeminiAnswerer(store=object())
+    answerer._call = lambda prompt, *args, **kwargs: (
+        prompts.append(prompt) or '{"product_names":["Acme Air Filter"]}', "llm_grounded")
+    names, _ = answerer.select_products("ต้องเปลี่ยนทุกกี่เดือน", ["อายุไส้กรอง"], shop(*ITEM_TYPES[0]), **options)
+    assert names == ["Acme Air Filter"]
+    return prompts[0]
+
+
+def test_the_lookup_asks_which_item_is_meant_and_not_which_item_has_the_answer():
+    # Asking for an item with evidence returned nothing whenever the answer was only in an FAQ.
+    prompt = product_prompt(history=[{"role": "user", "content": "มีไส้กรอง Air 4 ไหม"}])
+
+    assert "not whether its facts answer the question" in prompt
+    assert "satisfy the customer's needs" not in prompt
+    # The task and the chat stand outside the customer's text, which the AI is told not to obey.
+    customer = prompt.split("CUSTOMER: ", 1)[1].split("\n", 1)[0]
+    assert json.loads(customer) == "ต้องเปลี่ยนทุกกี่เดือน"
+    assert "มีไส้กรอง Air 4 ไหม" in prompt.split("HISTORY: ", 1)[1].split("\n", 1)[0]
+
+
+def test_a_product_search_still_asks_for_evidence():
+    prompt = product_prompt()
+
+    assert "satisfy the customer's needs using only CATALOG_FACTS" in prompt
+    assert "HISTORY: " not in prompt
 
 
 def test_the_named_product_is_kept_when_the_type_was_wrong():

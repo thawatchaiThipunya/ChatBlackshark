@@ -28,6 +28,7 @@ from .product_identity import find_card_models, match_catalog_product, match_cat
 from .admin_auth import ADMIN_SESSION_COOKIE, require_admin as require_admin_session
 from .vision import describe_batch_with_key_rotation, describe_media_batch, describe_openrouter_batch
 from .ai_usage import set_usage_reference, reset_usage_reference
+from .step_log import add_step, record_steps, totals as step_totals
 from .history_context import pending_evidence_question, recent_context
 from .engine_tokens import (
     ACCESS_TOKEN_TTL_SECONDS,
@@ -1213,10 +1214,23 @@ def legacy_engine_answer(request: LegacyEngineAnswerRequest,
 @app.post("/api/engine/test-answer")
 def legacy_engine_test_answer(request: LegacyEngineTestAnswerRequest,
                               authorization: str | None = Header(default=None)) -> dict[str, Any]:
-    """Run the same scoped v4 answer engine for test pages without a legacy message row."""
+    """Run the same scoped v4 answer engine for test pages without a legacy message row, and show its steps."""
     _authorize_engine_request(authorization)
+    started = time.perf_counter()
+    with record_steps() as steps:
+        reply = _answer_test_question(request)
+        add_step("result", time.perf_counter(), output={
+            **(reply.get("intent_analysis") or {}),
+            **{key: reply.get(key) for key in ("status", "reason", "handoff_required", "handoff_reason")}})
+    return {**reply, **step_totals(steps, started)}
 
+
+def _answer_test_question(request: LegacyEngineTestAnswerRequest) -> dict[str, Any]:
+    started = time.perf_counter()
     scope, knowledge = _global_answer_context(request.platform, request.shop_id)
+    add_step("shop_data", started, input={"platform": request.platform, "shop_id": request.shop_id},
+             output={"shop_name": scope.get("shop_name"), "products": len(knowledge.get("products", [])),
+                     "faqs": len(knowledge.get("faqs", []))})
     shop_identity = {"platform": scope["platform"], "shop_id": scope["shop_id"]}
     item_ids = {str(item_id).strip() for item_id in request.item_ids}
     customer_question = re.sub(r"\[สินค้า:\s*([0-9]+)\s*\]",
@@ -1244,9 +1258,13 @@ def legacy_engine_test_answer(request: LegacyEngineTestAnswerRequest,
     ) if request.images else []
     catalog = knowledge.get("products", [])
     card_details: dict[str, Any] = {}
+    started = time.perf_counter()
     kb_card_rows, unmatched_ids = _resolve_shop_cards(
         scope, "", request.item_ids, request.item_names, catalog,
         customer_text=customer_question, details=card_details)
+    if has_card:
+        add_step("product_card", started, input={"item_ids": request.item_ids, "item_names": request.item_names},
+                 output={"matched": [row.get("product_name") for row in kb_card_rows], "not_matched": unmatched_ids})
     unresolved_card_reason = (
         ("card_product_unverified" if pending_turn else "card_not_in_shop_kb")
         if unmatched_ids and not kb_card_rows and customer_question else None

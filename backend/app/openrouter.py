@@ -12,6 +12,7 @@ from urllib.error import HTTPError
 import urllib.request
 
 from .ai_usage import report_ai_usage, require_ai_usage_hub
+from .step_log import add_ai_step
 
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -52,9 +53,12 @@ def complete(key: str, model: str, content: str | list[dict], max_tokens: int = 
         status = "timeout" if isinstance(exc, (TimeoutError, socket.timeout)) or http_status in (408, 504) else "error"
         _best_effort_report_usage(data, model, source,
             round((time.perf_counter() - started) * 1000), status, http_status, units, exc)
+        add_ai_step(source, started, content, None, model=model, usage={}, error=exc)
         raise
     _best_effort_report_usage(data, model, source,
         round((time.perf_counter() - started) * 1000), "success", http_status, units)
+    add_ai_step(source, started, content, message.strip(), model=data.get("model") or model,
+                usage=data.get("usage") or {})
     return message.strip()
 
 
