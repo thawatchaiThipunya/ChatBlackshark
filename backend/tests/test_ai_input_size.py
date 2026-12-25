@@ -61,6 +61,12 @@ def test_the_rules_count_a_swollen_battery_as_a_dangerous_incident():
     assert "swollen battery" in danger
 
 
+def test_the_rules_count_a_product_very_hot_to_the_touch_as_a_dangerous_incident():
+    _, prompt = intent_plan(CORE_REPLY)
+    danger = prompt.split("severe_product_damage: an actual incident", 1)[1].split("\n", 1)[0]
+    assert "very hot to the touch" in danger
+
+
 def test_a_reply_that_leaves_out_unused_keys_means_the_same_as_the_full_one():
     unused = {
         "staff_requests": [], "requested_brand": None, "brand_alternative_request": False, "excluded_brands": [],
