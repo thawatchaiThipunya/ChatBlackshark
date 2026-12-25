@@ -48,7 +48,8 @@ def test_a_question_about_an_accessory_is_answered_from_the_accessory(device, de
     result = ProductChatEngine(store=Store(shop(device, device_type, item, item_type)), answerer=answerer).answer(
         "ทำจากวัสดุอะไรครับ", history=history)
 
-    assert answerer.looked_up == [device, item, f"{item} รุ่นอื่น"]
+    # The device stays in the answer anyway. Offered here, the AI picked it over its own accessory.
+    assert answerer.looked_up == [item, f"{item} รุ่นอื่น"]
     assert answerer.lookup_history == history
     assert result["status"] == "answered"
     assert f"ข้อมูลของ {item}" in answerer.evidence
@@ -93,6 +94,7 @@ def test_the_lookup_asks_which_item_is_meant_and_not_which_item_has_the_answer()
     prompt = product_prompt(history=[{"role": "user", "content": "มีไส้กรอง Air 4 ไหม"}])
 
     assert "not whether its facts answer the question" in prompt
+    assert "empty array when it is none of them" in prompt
     assert "satisfy the customer's needs" not in prompt
     # The task and the chat stand outside the customer's text, which the AI is told not to obey.
     customer = prompt.split("CUSTOMER: ", 1)[1].split("\n", 1)[0]
