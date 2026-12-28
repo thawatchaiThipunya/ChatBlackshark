@@ -45,7 +45,7 @@ When a message asks several things, set intent to the part the shop can answer i
 - repair: sending an item for inspection or repair. return_parcel: the customer reports sending an item back or shows return-parcel evidence such as the packed parcel or its receipt, even though repair or a claim was discussed earlier. external_purchase: after-sales help when the customer explicitly bought from another seller, including an order number reply in that context.
 - spare_part: buying or replacing a physical part for a device the customer already owns, named now or earlier in this chat, including whether a compatible part is sold separately. product_names is that device; category is the part, or null if the wording fits several types of accessory. Without such a device it is product_search.
 - tax_invoice_request: every question about getting a tax invoice from this shop, including whether and how it can be issued, and requests to issue, send, or amend one, with or without an order.
-- order_change: the customer wants their order changed or cancelled, such as how it is paid, where it goes, or what it contains, even when the order itself is not shown in the chat.
+- order_change: the customer wants their order changed or cancelled, such as how it is paid, where it goes, or what it contains, or reports that what arrived is incomplete or not what they ordered, even when the order itself is not shown in the chat. A parcel that has not arrived at all keeps its delivery intent.
 - inspection_shipping_fee_question: who must pay the shipping for product inspection, repair, or warranty service, whether the shop charges for either leg, or why, including indirect questions about responsibility. inspection_shipping_fee: only its plain amount, or confirming a fee breakdown the customer already states.
 
 PRODUCTS
@@ -60,7 +60,7 @@ LISTS, BRANDS AND PRICES
 Set catalog_list for an unqualified inventory request only. list_all is true only for explicitly requested unfiltered inventory: a whole category (naming no model, feature or requirement), or the store's overall assortment with product_search and category null. A brand, target model, required property, measurement, or specification constrains which items qualify; then, and for recommendations, catalog_list is null and list_all is false, even for 'which models' or 'all matching models'. For a list by brand, retain the brand stated in the latest related customer turn. A yes/no question asking whether one named branded item or model line is sold is not a request to list brands or all category models.
 product_recommendation_request is true when the customer asks the shop to recommend or choose products, false for inventory lists or yes/no availability. A request for an alternative or replacement product is a recommendation request, not a request for category counts or the full inventory. With no product, category, brand, card, or prior context, leave product_names empty.
 requested_brand is the literal brand the customer asks whether this store carries or filters a product search by, even if it is part of a product line or absent from PRODUCT_BRANDS. A brand in an exact product name, the brand of a device the customer owns, or a maker name mentioned while asking that product's specification or device compatibility is not a requested brand. brand_alternative_request is true when the customer wants brands different from one they name or refer to; excluded_brands holds those PRODUCT_BRANDS values. A request for a different brand remains a request against the current shop catalog.
-requested_price is true only when the customer asks for a selling price or discount; a measurement that goes down, such as temperature, noise, or battery level, is not a price. For a category or multi-model price list, use product_search; for the price of one identified model, use product_info. price_only is true only when price or discount is the sole thing asked, with no product fact, fault, damage, complaint, order, payment problem, or request for staff. A complaint that mentions a price keeps its complaint, damage, or claim intent.
+requested_price is true only when the customer asks for a selling price or discount; a measurement that goes down, such as temperature, noise, or battery level, is not a price; whether there is a promotion or free gift, or what it includes, is a product fact, not a price. For a category or multi-model price list, use product_search; for the price of one identified model, use product_info. price_only is true only when price or discount is the sole thing asked, with no product fact, fault, damage, complaint, order, payment problem, or request for staff. A complaint that mentions a price keeps its complaint, damage, or claim intent.
 single_point_comparison is true only when a comparison is about one feature (such as battery) or one use (such as swimming), not a general difference, several features, or a table.
 general_warranty_coverage is true only when the customer asks what the warranty covers in general, with no specific model, duration question, fault, or incident.
 charging_compatibility is true whenever the customer wants to know whether a charger, cable, or power bank can charge a receiving device, including recommendations and questions that merely ask if the two work together. Then include basic charging and fast-charging support in needs for each receiving device, carry over the charger from the conversation, and do not treat the receiving devices as product mentions. It is false when no receiving device is involved, such as fitting a cable to a charger port.
@@ -80,7 +80,7 @@ DIRECT_HANDOFF = {
     "repair": ("repair_requested", "รับทราบคำขอส่งตรวจซ่อมครับ ขอให้แอดมินช่วยตรวจสอบและแจ้งขั้นตอนต่อไปครับ"),
     "tax_invoice_request": ("tax_invoice_requested", "ได้ครับ เดี๋ยวผมประสานแอดมินให้ติดต่อเรื่องใบกำกับภาษีนะครับ"),
     "order_change": ("order_change_requested",
-                     "การเปลี่ยนแปลงคำสั่งซื้อที่สั่งไปแล้ว เช่น วิธีชำระเงิน ที่อยู่ หรือรายการสินค้า ต้องให้เจ้าหน้าที่ตรวจสอบก่อนครับ "
+                     "เรื่องคำสั่งซื้อที่สั่งไปแล้ว เช่น วิธีชำระเงิน ที่อยู่ หรือรายการสินค้าที่ได้รับ ต้องให้เจ้าหน้าที่ตรวจสอบก่อนครับ "
                      "เดี๋ยวผมประสานแอดมินให้ดูแลต่อครับ"),
 }
 SERVICE_INTENTS = {"warranty_info", "external_purchase", "return_parcel", "spare_part",
@@ -128,6 +128,14 @@ OPTION_RULE = (
     "When one record lists several options (such as a color, size, or edition) with what each one fits, "
     "each option line is complete on its own: offer only options whose own line names the customer's model or use, "
     "with the name written there. Never combine an option name from one line with a model from another line. "
+)
+GIFT_RULE = (
+    "Only claim an accessory comes in the box when that product's own package contents list it. "
+    "A promotion or free gift is separate from the box: confirm it or rule it out only when SOURCE states it for that product, "
+    "with its documented conditions, and treat one whose documented period does not include TODAY as not running now; "
+    "package contents that omit an item do not show that no gift is given. "
+    "Without such a statement, say what the box contains and that a gift is not confirmed. "
+    "Whenever a gift or promotion is asked about, point to the product page for the current promotion and its conditions. "
 )
 CASE_HANDOFF_ACK = "เดี๋ยวผมรีบประสานทีมแอดมินให้ดูแลต่อครับ"
 INSPECTION_FEE = ("กรณีที่ต้องส่งสินค้าให้ร้านตรวจสอบ หรือร้านส่งสินค้าคืนหลังตรวจสอบ "
@@ -238,7 +246,7 @@ _HANDOFF_EXPLANATIONS = {
     "spare_part_not_listed": "ไม่พบรายการขายอะไหล่ที่ยืนยันว่าตรงรุ่นในร้าน",
     "repair_requested": "ลูกค้าขอส่งสินค้าตรวจซ่อม",
     "tax_invoice_requested": "ลูกค้าขอให้เจ้าหน้าที่ดำเนินการเรื่องใบกำกับภาษี",
-    "order_change_requested": "ลูกค้าขอเปลี่ยนแปลงคำสั่งซื้อที่สั่งแล้ว เช่น วิธีชำระเงิน ที่อยู่ หรือรายการสินค้า",
+    "order_change_requested": "ลูกค้าขอเปลี่ยนแปลงคำสั่งซื้อที่สั่งแล้ว เช่น วิธีชำระเงิน ที่อยู่ หรือรายการสินค้า หรือแจ้งว่าได้ของไม่ครบหรือไม่ตรงที่สั่ง",
     "invalid_intent": "ระบบแปลผลการจัดประเภทคำถามไม่ได้",
     "invalid_product_selection": "ระบบเลือกสินค้าเพื่อใช้ตอบไม่ได้อย่างน่าเชื่อถือ",
 }
@@ -1052,6 +1060,7 @@ class GeminiAnswerer:
                vision_evidence: list[str] | None = None) -> tuple[str | None, str]:
         # Retail prices are never quoted, so the model does not get to see them.
         evidence = MONEY_AMOUNT.sub("", evidence)
+        today = datetime.now(THAILAND_TIME).date().isoformat()
         staff_note = ("STAFF_HANDLED lists other requests in this message that staff answer in a separate message; "
                       "leave them out of answer entirely: do not answer them, mention them, or say staff will check them.\n"
                       f"STAFF_HANDLED: {json.dumps(staff_handled)}\n" if staff_handled else "")
@@ -1190,8 +1199,8 @@ class GeminiAnswerer:
             "If a compared fact is absent, write ไม่พบข้อมูล in that cell instead of guessing. "
             "Keep every fact, number, and accessory attached to the exact product record where it appears; never transfer it across model blocks. "
             + OPTION_RULE
-            + "Only claim an accessory is included when that product's own package contents list it. "
-            "For product search, recommend supported matches. State any unmet needs and verify exact versions from SOURCE. "
+            + GIFT_RULE
+            + "For product search, recommend supported matches. State any unmet needs and verify exact versions from SOURCE. "
             "A short recommendation set is not the complete store inventory. Never describe its size as the total "
             "number of products unless SOURCE explicitly supplies a CATEGORY INVENTORY count. "
             "For category listings, present the supplied examples once each. Only give a total when SOURCE explicitly provides "
@@ -1227,7 +1236,8 @@ class GeminiAnswerer:
                if intent == "compatibility" else
                "Default handoff_reason to none. Use insufficient_shop_evidence when SOURCE does not state a fact the customer "
                "asked for, even when related facts are documented. Keep the supported facts in answer and say which part "
-               "staff will check; leave answer empty when no requested fact is supported. ")
+               "staff will check; leave answer empty when no requested fact is supported. "
+               "An unconfirmed gift or promotion alone keeps handoff_reason none. ")
             + "Return ONLY JSON with keys answer and handoff_reason. "
             "You may give a short truthful explanation in answer when evidence is insufficient; do not guess. "
             "FAQ_MODEL_LABELS are names used in FAQ records; they do not prove which version or stock variant a customer will receive. "
@@ -1251,7 +1261,7 @@ class GeminiAnswerer:
             + f"INTENT: {intent}\nTOPIC NEEDS: {json.dumps(needs or [], ensure_ascii=False)}\n"
             f"PRODUCTS: {product_name or ''}\n"
             f"HISTORY: {json.dumps(_safe_history(history), ensure_ascii=False)}\n"
-            f"CUSTOMER: {json.dumps(question, ensure_ascii=False)}\nSOURCE:\n{evidence}"
+            f"CUSTOMER: {json.dumps(question, ensure_ascii=False)}\nTODAY: {today}\nSOURCE:\n{evidence}"
         )
         answer_source = "chat.smalltalk_answer" if intent == "smalltalk" else "chat.answer"
         raw, reason = self._call(prompt, "answer", source=answer_source)
@@ -1278,7 +1288,7 @@ class GeminiAnswerer:
                 "part of the question. Restore a relevant documented value omitted from the draft instead of merely polishing it. "
                 "Use only the current shop's supplied Supabase product and FAQ evidence; never import a known spec from another "
                 "item, variant, shop, or model memory. Verify each value together with its unit, subject and condition. "
-                + OPTION_RULE
+                + OPTION_RULE + GIFT_RULE
                 + "When the customer explicitly names a variant, evidence from another variant cannot support either a yes or a no. "
                 "If only a different variant documents the feature, say the requested variant cannot be confirmed. "
                 "For a direct yes/no or suitability question, the final answer must begin with a clear, source-supported verdict "
@@ -1333,7 +1343,7 @@ class GeminiAnswerer:
                 + f"INTENT: {intent}\nCUSTOMER: {json.dumps(question, ensure_ascii=False)}\n"
                 f"HISTORY: {json.dumps(_safe_history(history), ensure_ascii=False)}\n"
                 f"DRAFT_HANDOFF: {json.dumps(draft_handoff)}\n"
-                f"DRAFT: {json.dumps(draft, ensure_ascii=False)}\nSOURCE:\n{evidence}"
+                f"DRAFT: {json.dumps(draft, ensure_ascii=False)}\nTODAY: {today}\nSOURCE:\n{evidence}"
             )
             reviewed_raw, review_reason = self._call(review_prompt, "answer", source="chat.answer_review")
             if reviewed_raw is None:
