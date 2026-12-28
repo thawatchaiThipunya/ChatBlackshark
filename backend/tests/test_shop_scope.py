@@ -12,6 +12,7 @@ class ShopScopeTests(unittest.TestCase):
     def test_commerce_shop_alias_resolves_without_an_attached_file(self):
         store = SupabaseStore(url="https://example.supabase.co", publishable_key="test")
         responses = {
+            "kb_version?select=version": [{"version": 1}],
             "platforms?select=p_id,code,name&limit=1000": [
                 {"p_id": 1, "code": "shopee"}, {"p_id": 2, "code": "tiktok"},
             ],
@@ -33,6 +34,8 @@ class ShopScopeTests(unittest.TestCase):
         store.resolve_shop_scope = lambda platform, shop_id: {
             "platform": platform, "shop_id": shop_id, "shop_name": "Shop", "files": ["shop.xlsx"]}
         def request(path, payload=None):
+            if path.startswith("kb_version?"):
+                return [{"version": 1}]
             if path.startswith("bot_faqs?"):
                 return []
             offset = int(path.split("offset=")[1].split("&")[0])
@@ -53,6 +56,8 @@ class ShopScopeTests(unittest.TestCase):
         requested = []
 
         def request(path, payload=None):
+            if path.startswith("kb_version?"):
+                return [{"version": 1}]
             requested.append(path)
             if path.startswith("bot_products?"):
                 self.assertIn("item_ids", path)
@@ -81,6 +86,8 @@ class ShopScopeTests(unittest.TestCase):
         requested = []
 
         def request(path, payload=None):
+            if path.startswith("kb_version?"):
+                return [{"version": 1}]
             requested.append(path)
             query = urllib.parse.parse_qs(path.split("?")[1])
             self.assertEqual(query["source->>file"],
@@ -94,6 +101,69 @@ class ShopScopeTests(unittest.TestCase):
         self.assertEqual(knowledge["products"], expected)
         self.assertEqual(knowledge["faqs"], expected)
         self.assertEqual(len(requested), 4)  # one page and one empty page per table, whatever the file count
+
+    def versioned_store(self):
+        """A shop whose files, version and rows a test can change between messages."""
+        store = SupabaseStore(url="https://example.supabase.co", publishable_key="test")
+        kb = {"version": 1, "description": "old", "files": ["shop.xlsx"], "requested": []}
+        store.resolve_shop_scope = lambda platform, shop_id: {
+            "platform": platform, "shop_id": shop_id, "shop_name": "Shop", "files": list(kb["files"])}
+
+        def request(path, payload=None):
+            kb["requested"].append(path.split("?")[0])
+            if path.startswith("kb_version?"):
+                return [{"version": kb["version"]}]
+            if not path.endswith("offset=0"):
+                return []
+            return [{"name": "Model", "model_name": "Model", "description": kb["description"],
+                     "source": {"file": name}} for name in kb["files"]]
+
+        store._request = request
+        return store, kb
+
+    def read_after(self, store, kb, seconds):
+        kb["requested"].clear()
+        with patch("backend.app.store.time.monotonic", return_value=seconds):
+            return store.knowledge_for_shop("shopee", "123")[1]
+
+    def test_unchanged_shop_data_is_not_downloaded_again(self):
+        store, kb = self.versioned_store()
+        first = self.read_after(store, kb, 1000)
+        self.assertIn("bot_faqs", kb["requested"])
+
+        for seconds in (1061, 1122, 9000):
+            self.assertEqual(self.read_after(store, kb, seconds), first)
+            self.assertEqual(kb["requested"], ["kb_version"])
+        self.read_after(store, kb, 9030)
+        self.assertEqual(kb["requested"], [])
+
+    def test_edited_shop_data_is_downloaded_again_within_a_minute(self):
+        store, kb = self.versioned_store()
+        self.read_after(store, kb, 1000)
+        kb.update(version=2, description="new")
+
+        self.assertEqual(self.read_after(store, kb, 1061)["products"][0]["description"], "new")
+
+    def test_attaching_a_file_downloads_the_shop_again(self):
+        store, kb = self.versioned_store()
+        self.read_after(store, kb, 1000)
+        kb["files"].append("faq.xlsx")
+
+        self.assertEqual(len(self.read_after(store, kb, 1061)["products"]), 2)
+
+    def test_edit_during_a_download_is_picked_up_next_time(self):
+        store, kb = self.versioned_store()
+        answer = store._request
+
+        def edited_while_loading(path, payload=None):
+            rows = answer(path)
+            if path.startswith("bot_products?"):
+                kb.update(version=2, description="new")
+            return rows
+
+        store._request = edited_while_loading
+        self.assertEqual(self.read_after(store, kb, 1000)["products"][0]["description"], "old")
+        self.assertEqual(self.read_after(store, kb, 1061)["products"][0]["description"], "new")
 
     def test_compressed_and_plain_responses_are_both_read(self):
         store = SupabaseStore(url="https://example.supabase.co", publishable_key="test")
@@ -109,6 +179,7 @@ class ShopScopeTests(unittest.TestCase):
     def test_knowledge_is_filtered_by_platform_shop_and_attached_source_file(self):
         store = SupabaseStore(url="https://example.supabase.co", publishable_key="test")
         responses = {
+            "kb_version?select=version": [{"version": 1}],
             "platforms?select=p_id,code,name&limit=1000": [
                 {"p_id": 1, "code": "shopee", "name": "Shopee"},
                 {"p_id": 2, "code": "lazada", "name": "Lazada"},
@@ -163,6 +234,7 @@ class ShopScopeTests(unittest.TestCase):
     def test_shop_without_attached_files_is_not_a_supported_kb_scope(self):
         store = SupabaseStore(url="https://example.supabase.co", publishable_key="test")
         responses = {
+            "kb_version?select=version": [{"version": 1}],
             "platforms?select=p_id,code,name&limit=1000": [{"p_id": 1, "code": "shopee", "name": "Shopee"}],
             "shopnames?select=s_id,p_id,shop_id,shop_name,code_81,status&limit=1000": [
                 {"s_id": 10, "p_id": 1, "shop_id": "111", "shop_name": "No KB Store", "status": "NORMAL"},
@@ -177,6 +249,7 @@ class ShopScopeTests(unittest.TestCase):
     def test_shared_file_is_readable_only_by_mapped_shops(self):
         store = SupabaseStore(url="https://example.supabase.co", publishable_key="test")
         responses = {
+            "kb_version?select=version": [{"version": 1}],
             "platforms?select=p_id,code,name&limit=1000": [{"p_id": 1, "code": "shopee"}, {"p_id": 2, "code": "tiktok"}],
             "shopnames?select=s_id,p_id,shop_id,shop_name,code_81,status&limit=1000": [
                 {"s_id": 10, "p_id": 1, "shop_id": "111", "shop_name": "Store A"},
