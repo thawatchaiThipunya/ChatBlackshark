@@ -373,6 +373,28 @@ def test_model_warranty_answer_includes_the_shop_terms():
     assert reply["answer"].endswith(WARRANTY_TERMS)
 
 
+@pytest.mark.parametrize("label,answered", [
+    ("Acme C10 (สายชาร์จ)", True),
+    ("Acme C10 (Limited Edition)", False),
+    ("Acme C10P (สายชาร์จ)", False),
+])
+def test_warranty_answer_sees_faqs_stored_under_the_name_with_its_type(label, answered):
+    class EvidenceAnswerer(PlannedAnswerer):
+        evidence = ""
+
+        def answer(self, question, evidence, **kwargs):
+            self.evidence = evidence
+            return "ตอบตามข้อมูลร้านครับ", "llm_grounded"
+
+    products = [{"name": "Acme C10", "description": "ประเภท: สายชาร์จ", "category": "สายชาร์จ"},
+                {"name": label, "description": "สายชาร์จ ยี่ห้อ Acme", "category": "สายชาร์จ"}]
+    faqs = [{"model_name": label, "question": "รับประกันนานเท่าไหร่?", "answer": "ระยะเวลาการรับประกัน 2 ปี"}]
+    answerer = EvidenceAnswerer("warranty_info", product_names=["Acme C10"])
+    ProductChatEngine(store=Store(products, faqs), answerer=answerer).answer("ประกันกี่ปี", product_name="Acme C10")
+
+    assert ("รับประกัน 2 ปี" in answerer.evidence) is answered
+
+
 def test_warranty_terms_are_not_a_request_for_case_details():
     assert requested_case_details(WARRANTY_TERMS) == set()
 
