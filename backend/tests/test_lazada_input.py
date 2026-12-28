@@ -183,6 +183,8 @@ class LazadaEngineTests(unittest.TestCase):
         catalog = {"name": "Model A", "description": "ข้อมูลรุ่น", "source": {"file": "shop.xlsx"}}
 
         def read_kb(path):
+            if path.startswith("kb_version?"):
+                return [{"version": 1}]
             if path.startswith("platforms?"):
                 return [{"p_id": 2, "code": "lazada"}]
             if path.startswith("shopnames?"):

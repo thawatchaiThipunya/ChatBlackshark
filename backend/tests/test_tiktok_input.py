@@ -61,6 +61,8 @@ class TikTokInputTests(unittest.TestCase):
         store = SupabaseStore(url="https://example.supabase.co", publishable_key="test")
 
         def read_kb(path):
+            if path.startswith("kb_version?"):
+                return [{"version": 1}]
             if path.startswith("platforms?"):
                 return [{"p_id": 1, "code": "tiktok"}]
             if path.startswith("shopnames?"):

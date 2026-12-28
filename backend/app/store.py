@@ -35,7 +35,7 @@ class SupabaseStore:
         self._cache: tuple[float, dict[str, Any]] | None = None
         self._shop_directory_cache: tuple[float, list[dict[str, Any]]] | None = None
         self._shop_scopes_cache: tuple[float, list[dict[str, Any]]] | None = None
-        self._shop_knowledge_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+        self._shop_knowledge_cache: dict[tuple[str, str], tuple[float, tuple[Any, ...], dict[str, Any]]] = {}
         self._runtime_cache: tuple[float, dict[str, Any]] | None = None
         self._persona_cache: tuple[float, dict[str, Any]] | None = None
         self._model_catalog_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
@@ -156,7 +156,12 @@ class SupabaseStore:
         key = (scope["platform"], scope["shop_id"])
         cached = self._shop_knowledge_cache.get(key)
         if cached and time.monotonic() - cached[0] < 60:
-            return scope, cached[1]
+            return scope, cached[2]
+        # Read before the rows, so an edit made while they download is seen on the next check.
+        state = (self._request("kb_version?select=version")[0]["version"], scope["files"], scope.get("shared_files"))
+        if cached and cached[1] == state:
+            self._shop_knowledge_cache[key] = (time.monotonic(), state, cached[2])
+            return scope, cached[2]
         allowed_files = set(scope["files"])
 
         def belongs(row: dict[str, Any]) -> bool:
@@ -222,7 +227,7 @@ class SupabaseStore:
         else:
             data = {"products": products, "faqs": faqs,
                     "support_models": sorted({str(item["model_name"]) for item in faqs if item.get("model_name")})}
-        self._shop_knowledge_cache[key] = (time.monotonic(), data)
+        self._shop_knowledge_cache[key] = (time.monotonic(), state, data)
         return scope, data
 
     def shipping_policy(self, platform: str) -> dict[str, Any] | None:
