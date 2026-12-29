@@ -139,6 +139,7 @@ IDENTITY_RULE = (
     "In every other reply, including a greeting, do not mention being an AI or offer a staff member because of this rule, "
     "and remove such a mention from DRAFT; when introducing yourself, use the PERSONA name, "
     "or keep the name already used in DRAFT when PERSONA is not shown. "
+    "Never sign a reply: do not end it with a name or role standing on its own, and remove such an ending from DRAFT. "
 )
 GIFT_RULE = (
     "Only claim an accessory comes in the box when that product's own package contents list it. "
@@ -148,6 +149,7 @@ GIFT_RULE = (
     "Without such a statement, say what the box contains and that a gift is not confirmed. "
     "Whenever a gift or promotion is asked about, point to the product page for the current promotion and its conditions. "
 )
+FAULTY_PRODUCT_REASONS = {"unresolved_issue", "warranty_claim_requested", "product_damage_reported", "repair_requested"}
 CASE_HANDOFF_ACK = "เดี๋ยวผมรีบประสานทีมแอดมินให้ดูแลต่อครับ"
 INSPECTION_FEE = ("กรณีที่ต้องส่งสินค้าให้ร้านตรวจสอบ หรือร้านส่งสินค้าคืนหลังตรวจสอบ "
                   "ลูกค้าเป็นผู้รับผิดชอบค่าขนส่งเที่ยวละ 50 บาท สำหรับแต่ละเที่ยวที่ต้องส่งครับ")
@@ -1546,7 +1548,9 @@ class ProductChatEngine:
             intent = str(reply.get("intent") or "store_support")
             repeated_request = (reply.get("status") in {"answered", "need_model"}
                                 and previous_requests & requested_case_details(answer))
-            business_handoff = reply.get("handoff_mock") is True or (
+            # Asking only which model it is does not collect the details a faulty-product case needs.
+            details_missing = previous_requests == {"model"} and reply.get("reason") in FAULTY_PRODUCT_REASONS
+            business_handoff = (reply.get("handoff_mock") is True and not details_missing) or (
                 reply.get("handoff_required") is True and repeated_request)
             if business_handoff:
                 acknowledgement = answer if intent == "severe_product_damage" else CASE_HANDOFF_ACK
