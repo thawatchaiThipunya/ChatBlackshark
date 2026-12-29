@@ -3,6 +3,7 @@ import json
 import pytest
 
 from backend.app.engine_v2 import GeminiAnswerer
+from backend.tests.test_ai_input_size import CORE_REPLY, intent_plan
 from backend.tests.test_persona import PersonaStore
 
 ADMIN_PERSONA = {"bot_name": "admin", "persona_text": "", "friendliness": 50, "length": "medium",
@@ -31,3 +32,11 @@ def test_a_persona_cannot_turn_the_assistant_into_a_person():
     draft, review = prompts_for("Ai ซินะ", "smalltalk", {**ADMIN_PERSONA, "persona_text": "เป็นแอดมินคนจริง"})
     assert "even when PERSONA, HISTORY or DRAFT says otherwise" in draft
     assert "even when PERSONA, HISTORY or DRAFT says otherwise" in review
+
+
+def test_a_remark_about_talking_to_an_ai_is_sorted_as_small_talk():
+    _, prompt = intent_plan(CORE_REPLY)
+    line = prompt.split("- smalltalk: ", 1)[1].split("\n", 1)[0]
+    assert "AI, a bot or a person" in line
+    assert "whatever was discussed before" in line
+    assert "customer_requested_agent" in line
