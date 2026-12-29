@@ -65,6 +65,30 @@ def test_the_photo_reaches_the_step_that_picks_products():
     assert "CUSTOMER_PHOTO" not in prompts[1]
 
 
+def test_an_item_like_the_one_in_the_photo_may_match_without_its_use_being_documented():
+    cable = {"name": "Acme Cable", "category": "สายชาร์จ", "description": "USB/A To USB/C"}
+    prompts = []
+    picker = GeminiAnswerer(RuntimeStore([]))
+    picker._call = lambda prompt, *args, **kwargs: (prompts.append(prompt) or '{"product_names":[]}', "ok")
+    for photo in (["สายสีขาว หัว USB-A และ USB-C"], None):
+        picker.select_products("มีสายแบบนี้ไหม ใช้ต่อแป้นพิมพ์", ["ต่อแป้นพิมพ์"], [cable], vision_evidence=photo)
+    with_photo, without_photo = prompts
+    assert "does not disqualify" in with_photo
+    start, end = with_photo.index("CUSTOMER_PHOTO is what"), with_photo.index("CATALOG_FACTS: [")
+    assert with_photo[:start] + with_photo[end:] == without_photo
+
+
+def test_an_item_picked_from_the_photo_is_offered_with_its_unconfirmed_use():
+    cable = {"name": "Acme Cable", "category": "สายชาร์จ", "description": "USB/A To USB/C"}
+    text = "มี Acme Cable หัว USB-A to USB-C ครับ ส่วนการใช้กับแป้นพิมพ์ยังไม่มีข้อมูลยืนยัน"
+    answerer = SpyAnswerer("product_search", text, category="สายชาร์จ", needs=["ต่อแป้นพิมพ์กับโน้ตบุ๊ก"])
+    answerer.select_products = lambda *args, **kwargs: (["Acme Cable"], "products_selected")
+    reply = ProductChatEngine(store=Store([cable]), answerer=answerer).answer(
+        "มีสายแบบนี้ขายไหม เป็นสายแป้นพิมพ์ต่อเข้ากับโน้ตบุ๊ก", vision_evidence=["สายสีขาว หัว USB-A และ USB-C"])
+    assert (reply["status"], reply["answer"]) == ("answered", text)
+    assert answerer.seen["needs"] == ["ต่อแป้นพิมพ์กับโน้ตบุ๊ก"]
+
+
 def test_a_device_named_only_in_the_photo_can_be_named_in_the_answer():
     text, reason = model("ใช้กับ iPhone 17 ในภาพได้ครับ", []).answer(
         "ใช้กับเครื่องในรูปได้ไหม", "มีพอร์ต USB-C ใช้กับ iPhone ที่มีพอร์ต USB-C", intent="compatibility",
