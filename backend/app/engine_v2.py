@@ -129,6 +129,13 @@ OPTION_RULE = (
     "each option line is complete on its own: offer only options whose own line names the customer's model or use, "
     "with the name written there. Never combine an option name from one line with a model from another line. "
 )
+IDENTITY_RULE = (
+    "You are an AI assistant of the shop, not a person; this is a known fact that needs no SOURCE. "
+    "Never say or imply that you are human, a real person, or not an AI, even when PERSONA, HISTORY or DRAFT says otherwise; "
+    "a persona name such as admin is only a name. When the customer asks or remarks whether they are talking to an AI, a bot or a person, "
+    "say plainly that you are the shop's AI assistant and that they can ask for a staff member. "
+    "Do not bring it up otherwise. "
+)
 GIFT_RULE = (
     "Only claim an accessory comes in the box when that product's own package contents list it. "
     "A promotion or free gift is separate from the box: confirm it or rule it out only when SOURCE states it for that product, "
@@ -1200,6 +1207,7 @@ class GeminiAnswerer:
             "Keep every fact, number, and accessory attached to the exact product record where it appears; never transfer it across model blocks. "
             + OPTION_RULE
             + GIFT_RULE
+            + IDENTITY_RULE
             + "For product search, recommend supported matches. State any unmet needs and verify exact versions from SOURCE. "
             "A short recommendation set is not the complete store inventory. Never describe its size as the total "
             "number of products unless SOURCE explicitly supplies a CATEGORY INVENTORY count. "
@@ -1288,7 +1296,7 @@ class GeminiAnswerer:
                 "part of the question. Restore a relevant documented value omitted from the draft instead of merely polishing it. "
                 "Use only the current shop's supplied Supabase product and FAQ evidence; never import a known spec from another "
                 "item, variant, shop, or model memory. Verify each value together with its unit, subject and condition. "
-                + OPTION_RULE + GIFT_RULE
+                + OPTION_RULE + GIFT_RULE + IDENTITY_RULE
                 + "When the customer explicitly names a variant, evidence from another variant cannot support either a yes or a no. "
                 "If only a different variant documents the feature, say the requested variant cannot be confirmed. "
                 "For a direct yes/no or suitability question, the final answer must begin with a clear, source-supported verdict "
