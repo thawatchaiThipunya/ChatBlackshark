@@ -919,6 +919,14 @@ class GeminiAnswerer:
         photo_note = ("CUSTOMER_PHOTO is what the photo or video sent with this message shows. Use it to understand which "
                       "kind of item, connectors or device the customer means. It is not evidence about any product.\n"
                       f"CUSTOMER_PHOTO: {json.dumps(vision_evidence, ensure_ascii=False)}\n" if vision_evidence else "")
+        # Shop records rarely list every use, so a look-alike item is judged by what it is, not by what it is for.
+        photo_match = (
+            "When the customer wants an item like the one in CUSTOMER_PHOTO, a product whose documented type and connectors "
+            "or size match that item is the requested item, not a substitute. A use the customer mentions that "
+            "CATALOG_FACTS neither confirms nor rules out does not disqualify it; the answer step will say that the use is "
+            "unconfirmed. Among such products, rank first the one whose facts come closest to that use. "
+            "Still exclude a product whose facts rule the use out, and an item made for one device model unless its facts "
+            "name that model.\n" if vision_evidence else "")
         # Share one prompt budget: compatibility lists often sit at the end of a long description.
         fact_limit = max(1000, 40000 // max(1, len(products)))
         catalog = [{"name": item["name"], "category": item.get("category"),
@@ -956,7 +964,7 @@ class GeminiAnswerer:
             f"NEEDS: {json.dumps(needs, ensure_ascii=False)}\n"
             f"CHARGING_TARGET: {json.dumps(charging_target, ensure_ascii=False)}\n"
             f"CUSTOMER: {json.dumps(question, ensure_ascii=False)}\n"
-            f"{photo_note}"
+            f"{photo_note}{photo_match}"
             f"CATALOG_FACTS: {json.dumps(catalog, ensure_ascii=False)}"
         )
         if history is not None:
