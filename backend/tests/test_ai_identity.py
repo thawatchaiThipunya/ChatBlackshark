@@ -1,0 +1,33 @@
+import json
+
+import pytest
+
+from backend.app.engine_v2 import GeminiAnswerer
+from backend.tests.test_persona import PersonaStore
+
+ADMIN_PERSONA = {"bot_name": "admin", "persona_text": "", "friendliness": 50, "length": "medium",
+                 "detail_level": 50, "voice": "female"}
+
+
+def prompts_for(question, intent, persona=ADMIN_PERSONA):
+    prompts = []
+    answerer = GeminiAnswerer(PersonaStore(persona), lambda key, prompt: prompts.append(prompt) or json.dumps(
+        {"answer": "เป็นผู้ช่วย AI ของร้านค่ะ", "handoff_reason": "none"}, ensure_ascii=False))
+    answer, _ = answerer.answer(question, "ร้าน ZMI Thailand", intent=intent)
+    assert answer == "เป็นผู้ช่วย AI ของร้านค่ะ"
+    assert len(prompts) == 2 and prompts[1].startswith("ANSWER REVIEW")
+    return prompts
+
+
+@pytest.mark.parametrize("question, intent", [
+    ("Ai ซินะ", "smalltalk"), ("คุยกับคนจริงอยู่ไหมคะ", "store_support"), ("กันน้ำไหม", "product_info")])
+def test_writing_and_review_both_know_the_assistant_is_an_ai(question, intent):
+    for prompt in prompts_for(question, intent):
+        assert "You are an AI assistant of the shop, not a person" in prompt
+        assert "Never say or imply that you are human" in prompt
+
+
+def test_a_persona_cannot_turn_the_assistant_into_a_person():
+    draft, review = prompts_for("Ai ซินะ", "smalltalk", {**ADMIN_PERSONA, "persona_text": "เป็นแอดมินคนจริง"})
+    assert "even when PERSONA, HISTORY or DRAFT says otherwise" in draft
+    assert "even when PERSONA, HISTORY or DRAFT says otherwise" in review
