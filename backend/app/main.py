@@ -713,9 +713,17 @@ def _extract_order_number(text: str) -> str:
     return match.group(0) if match else ""
 
 
+# A photo sent alone answers what the shop asked for in this time. After that it starts a new subject.
+PHOTO_CONTINUES_CHAT = timedelta(days=7)
+
+
+def _asks_nothing(text: str) -> bool:
+    return not text or bool(re.fullmatch(
+        r"(?:แบบนี้|อันนี้|ตัวนี้|รูปนี้|คลิปนี้|นี่)[\sๆ]*(?:ครับ|ค่ะ|คะ|นะครับ|นะคะ)?[.!?]*", text))
+
+
 def _attachment_question(text: str, history: list[dict[str, Any]], has_evidence: bool) -> tuple[str, dict[str, Any]]:
-    if not has_evidence or (text and not re.fullmatch(
-            r"(?:แบบนี้|อันนี้|ตัวนี้|รูปนี้|คลิปนี้|นี่)[\sๆ]*(?:ครับ|ค่ะ|คะ|นะครับ|นะคะ)?[.!?]*", text)):
+    if not has_evidence or not _asks_nothing(text):
         return text, {}
     question, turn = pending_evidence_question(history)
     return question or text, turn
@@ -909,6 +917,11 @@ def _answer_scoped_legacy_message(request: TicketAnswerRequest, scope: dict[str,
             request.conversation_id, shop_id,
             scope["platform"], legacy_shop_name, before=message.get("history_before") or message.get("created_timestamp"),
             before_id=message.get("history_before_id") or request.message_id, max_pairs=5)
+        if message.get("media") and event.message_type != "sticker" and _asks_nothing(event.text):
+            sent_at = message.get("created_timestamp")
+            history = history[next((index for index, turn in enumerate(history) if turn.get("role") == "user" and (
+                not sent_at or not turn.get("sent_at") or sent_at - turn["sent_at"] <= PHOTO_CONTINUES_CHAT)),
+                len(history)):]
         catalog_products = knowledge["products"]
         for turn in history:
             if turn.get("role") != "user":

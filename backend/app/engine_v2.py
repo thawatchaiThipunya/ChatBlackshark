@@ -912,8 +912,12 @@ class GeminiAnswerer:
     def select_products(self, question: str, needs: list[str],
                         products: list[dict[str, Any]], *,
                         charging_target: dict[str, str] | None = None,
-                        history: list[dict[str, Any]] | None = None) -> tuple[list[str] | None, str]:
+                        history: list[dict[str, Any]] | None = None,
+                        vision_evidence: list[str] | None = None) -> tuple[list[str] | None, str]:
         """Find products with evidence for the needs or, given the chat history, the one item being asked about."""
+        photo_note = ("CUSTOMER_PHOTO is what the photo or video sent with this message shows. Use it to understand which "
+                      "kind of item, connectors or device the customer means. It is not evidence about any product.\n"
+                      f"CUSTOMER_PHOTO: {json.dumps(vision_evidence, ensure_ascii=False)}\n" if vision_evidence else "")
         # Share one prompt budget: compatibility lists often sit at the end of a long description.
         fact_limit = max(1000, 40000 // max(1, len(products)))
         catalog = [{"name": item["name"], "category": item.get("category"),
@@ -951,6 +955,7 @@ class GeminiAnswerer:
             f"NEEDS: {json.dumps(needs, ensure_ascii=False)}\n"
             f"CHARGING_TARGET: {json.dumps(charging_target, ensure_ascii=False)}\n"
             f"CUSTOMER: {json.dumps(question, ensure_ascii=False)}\n"
+            f"{photo_note}"
             f"CATALOG_FACTS: {json.dumps(catalog, ensure_ascii=False)}"
         )
         if history is not None:
@@ -965,6 +970,7 @@ class GeminiAnswerer:
                 f"HISTORY: {json.dumps(_safe_history(history)[-4:], ensure_ascii=False)}\n"
                 f"NEEDS: {json.dumps(needs, ensure_ascii=False)}\n"
                 f"CUSTOMER: {json.dumps(question, ensure_ascii=False)}\n"
+                f"{photo_note}"
                 f"CATALOG_FACTS: {json.dumps(catalog, ensure_ascii=False)}"
             )
         raw, reason = self._call(prompt, source="chat.product_selection")
@@ -1442,6 +1448,10 @@ class ProductChatEngine:
         self.store = store or SupabaseStore()
         self.answerer = answerer or GeminiAnswerer(self.store)
 
+    def _select_products(self, *args: Any, **options: Any) -> tuple[list[str] | None, str]:
+        photo = getattr(self, "_photo", [])
+        return self.answerer.select_products(*args, **options, **({"vision_evidence": photo} if photo else {}))
+
     def _reply(self, question: str, intent: str, needs: list[str], selected: list[dict[str, Any]],
                history: list[dict[str, Any]], session_id: str | None,
                matched_question: str | None = None, evidence_override: str | None = None,
@@ -1818,7 +1828,7 @@ class ProductChatEngine:
             overview = " / ".join(value for value in (candidate_brands, candidate_categories) if value)
             selected = []
             if category and candidates:
-                ranked, _ = self.answerer.select_products(question, needs, candidates)
+                ranked, _ = self._select_products(question, needs, candidates)
                 by_name = {row["name"]: row for row in candidates}
                 selected = [by_name[name] for name in (ranked or []) if name in by_name][:3]
                 if not selected and not needs:
@@ -2010,7 +2020,7 @@ class ProductChatEngine:
             of_type = [item for item in inventory_catalog if item.get("category") == category]
             found = [item["name"] for item in of_type if item["name"] in plan["product_names"]]
             if len(found) != 1:
-                found, _ = self.answerer.select_products(question, needs, of_type, history=history or [])
+                found, _ = self._select_products(question, needs, of_type, history=history or [])
             if found and len(found) == 1:
                 names = list(dict.fromkeys([*found, *names]))
         analysis = {"intent": intent, "topic": plan["topic"], "needs": needs,
@@ -2144,7 +2154,7 @@ class ProductChatEngine:
             target_names = [name for name in names if catalog[name].get("category") != part_category] if part_category else names
             candidates = [row for row in inventory_catalog if row.get("description") and row["name"] not in target_names
                           and (not part_category or row.get("category") == part_category)]
-            ranked, _ = self.answerer.select_products(question, needs, candidates) if candidates else ([], "")
+            ranked, _ = self._select_products(question, needs, candidates) if candidates else ([], "")
             by_name = {row["name"]: row for row in candidates}
             possible = [by_name[name] for name in (ranked or []) if name in by_name][:8]
             if possible:
@@ -2639,7 +2649,7 @@ class ProductChatEngine:
                 selection_question += (
                     "\n\nVERIFIED REFERENCE PRODUCTS (context only; select recommendations from "
                     "the supplied candidates):\n" + reference_facts)
-            selected_names, select_reason = self.answerer.select_products(
+            selected_names, select_reason = self._select_products(
                 selection_question, needs, selection_candidates(search_products),
                 **({"charging_target": plan["charging_target"]} if plan.get("charging_target") else {}))
             if selected_names is None:
@@ -2653,7 +2663,7 @@ class ProductChatEngine:
                     item for item in inventory_catalog if item.get("category") and item["category"] != category
                 ])
                 if alternative_products:
-                    alternative_names, alternative_reason = self.answerer.select_products(
+                    alternative_names, alternative_reason = self._select_products(
                         f"{selection_question}\n\nNo documented match was found in the requested category ({category}). "
                         "Search across the supplied categories for documented alternatives meeting the same feature. "
                         "Do not infer that any alternative belongs to the requested category.",

@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -43,12 +44,13 @@ def payload(platform, kind):
     return {"data": {"content": {"message_type": message_type, "content": content}}}
 
 
-def run_worker(platform, event, media, history, matched=True):
+def run_worker(platform, event, media, history, matched=True, sent=None):
     scope = {"platform": platform, "shop_id": "123", "shop_name": "Test Shop",
              "commerce_shop_name": "ShopAlias"}
     product = {"name": "Model A", "item_ids": [ITEM_ID], "description": "ทดสอบ", "source": {}}
     request = main.TicketAnswerRequest(platform=platform, shop_id="123", conversation_id="chat", message_id="msg")
-    with patch.object(main.legacy_data, "get_inbound_message", return_value={"event": event, "media": media}), \
+    with patch.object(main.legacy_data, "get_inbound_message", return_value={
+            "event": event, "media": media, "created_timestamp": sent}), \
          patch.object(main.legacy_data, "get_conversation", return_value={"customer_id": "buyer"}), \
          patch.object(main.legacy_data, "history_for_conversation", return_value=history), \
          patch.object(main.legacy_data, "product_identities_by_ids",
@@ -78,6 +80,40 @@ def test_pending_question_survives_next_platform_payload(platform, kind):
     else:
         assert describe.call_args.args == (payload_meta["media"], QUESTION)
         assert payload_meta["media"][0]["url"] == PHOTO[platform]
+
+
+@pytest.mark.parametrize("platform", PLATFORMS)
+@pytest.mark.parametrize("text", ("", "แบบนี้ค่ะ"))
+@pytest.mark.parametrize("days, continues", ((2, True), (16, False)))
+def test_a_photo_alone_only_continues_a_recent_conversation(platform, text, days, continues):
+    _, meta = legacy_data._message_event(payload(platform, "image"), "", platform=platform)
+    event = legacy_data.NormalizedChatInput("image_with_text" if text else "image", text)
+    sent = datetime(2026, 12, 29, 2, 51, tzinfo=timezone.utc)
+    _, answer, _ = run_worker(platform, event, meta["media"], [
+        {"role": "user", "content": QUESTION, "pending": True, "sent_at": sent - timedelta(days=days)},
+        {"role": "assistant", "content": "ส่งภาพตะกร้ามาให้ช่วยดูได้เลยค่ะ"},
+    ], sent=sent)
+    assert (answer.call_args.args[0] == QUESTION) is continues
+    assert bool(answer.call_args.kwargs["history"]) is continues
+    if not text and not continues:
+        assert answer.call_args.kwargs["intent_hint"] == "media_received"
+
+
+def test_a_typed_question_keeps_the_older_conversation():
+    sent = datetime(2026, 12, 29, 2, 51, tzinfo=timezone.utc)
+    _, answer, _ = run_worker("shopee", legacy_data.NormalizedChatInput("text", "แล้วรุ่นนี้ล่ะคะ"), [], [
+        {"role": "user", "content": QUESTION, "sent_at": sent - timedelta(days=16)}], sent=sent)
+    assert answer.call_args.kwargs["history"]
+
+
+def test_history_says_when_the_customer_last_wrote():
+    sent = datetime(2026, 12, 13, 9, 18, tzinfo=timezone.utc)
+    rows = [{"role": "user", "message_id": "text", "text": QUESTION, "created_timestamp": sent},
+            {"role": "admin", "direction": "out", "text": "ส่งภาพมาได้เลยค่ะ", "created_timestamp": sent + timedelta(days=1)}]
+    with patch.object(legacy_data, "_message_rows", return_value=rows), \
+         patch.object(legacy_data, "_shadow_rows", return_value=[]):
+        history = legacy_data.history_for_conversation("chat", "123", "shopee", "Shop")
+    assert history[0]["sent_at"] == sent
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)

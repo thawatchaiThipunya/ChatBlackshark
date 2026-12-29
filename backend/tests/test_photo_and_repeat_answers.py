@@ -50,6 +50,21 @@ def test_both_the_draft_and_its_review_read_the_photo():
     assert all(PHOTO in prompt for prompt in prompts)
 
 
+def test_the_photo_reaches_the_step_that_picks_products():
+    cable = {"name": "Acme Cable", "category": "สายชาร์จ", "description": "USB/A To USB/C"}
+    photo, prompts = "สายสีขาว หัว USB-A และ USB-C", []
+    answerer = SpyAnswerer("product_search", category="สายชาร์จ")
+    picker = GeminiAnswerer(RuntimeStore([]))
+    picker._call = lambda prompt, *args, **kwargs: (prompts.append(prompt) or '{"product_names":["Acme Cable"]}', "ok")
+    answerer.select_products = picker.select_products
+    reply = ProductChatEngine(store=Store([cable]), answerer=answerer).answer(
+        "มีสายแบบนี้ขายไหม", vision_evidence=[photo])
+    assert len(prompts) == 1 and photo in prompts[0]
+    assert reply["status"] == "answered"
+    picker.select_products("มีสายไหม", [], [cable])
+    assert "CUSTOMER_PHOTO" not in prompts[1]
+
+
 def test_a_device_named_only_in_the_photo_can_be_named_in_the_answer():
     text, reason = model("ใช้กับ iPhone 17 ในภาพได้ครับ", []).answer(
         "ใช้กับเครื่องในรูปได้ไหม", "มีพอร์ต USB-C ใช้กับ iPhone ที่มีพอร์ต USB-C", intent="compatibility",
