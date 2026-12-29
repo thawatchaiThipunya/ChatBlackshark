@@ -1027,3 +1027,17 @@ def test_compatibility_keeps_a_component_resolved_from_recent_context():
     )
     assert set(result["intent_analysis"]["product_names"]) == set(names)
     assert models[0]["description"] in answerer.evidence
+
+
+@pytest.mark.parametrize("asked, already_asked", [
+    ("ช่วยบอกรุ่นสินค้าที่มีปัญหาอีกนิดครับ ผมจะได้แนะนำขั้นตอนจากคู่มือของรุ่นนั้นให้ตรงครับ", False),
+    ("รบกวนแจ้งชื่อรุ่น เลขออเดอร์ และวิดีโออาการครับ", True),
+])
+@pytest.mark.parametrize("intent, reason", [
+    ("troubleshooting", "unresolved_issue"), ("warranty_claim", "warranty_claim_requested")])
+def test_asking_only_for_the_model_leaves_the_case_details_to_be_requested(intent, reason, asked, already_asked):
+    engine = ProductChatEngine(store=Store([]), answerer=PlannedAnswerer(intent, unresolved=True))
+    reply = engine.answer("ผมลองกด reset ที่นาฬิกาแล้ว ก็ยังมีปัญหาเหมือนเดิมครับ", history=[
+        {"role": "user", "content": "ใส่นาฬิกาเดินแล้วไม่นับก้าวครับ"}, {"role": "assistant", "content": asked}])
+    assert reply["handoff_reason"] == reason
+    assert bool(reply.get("handoff_acknowledgement_only")) is already_asked

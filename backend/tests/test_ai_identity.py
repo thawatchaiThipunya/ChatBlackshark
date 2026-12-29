@@ -49,3 +49,8 @@ def test_a_remark_about_talking_to_an_ai_is_sorted_as_small_talk():
     assert "AI, a bot or a person" in line
     assert "whatever was discussed before" in line
     assert "customer_requested_agent" in line
+
+
+def test_writing_and_review_both_leave_out_a_name_used_as_a_signature():
+    for prompt in prompts_for("กันน้ำไหม", "product_info"):
+        assert "Never sign a reply" in prompt and "remove such an ending from DRAFT" in prompt
