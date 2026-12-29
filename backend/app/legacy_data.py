@@ -979,7 +979,7 @@ def history_for_conversation(conversation_id: str, shop_id: str, platform: str,
         card_item_ids = list(dict.fromkeys(item_id for item in user_rows
                                            for item_id in item.get("card_item_ids", []) if item_id))
         card_context = [card for item in user_rows for card in item.get("card_context", [])]
-        user_turn: dict[str, Any] = {"role": "user", "content": user_text,
+        user_turn: dict[str, Any] = {"role": "user", "content": user_text, "sent_at": user_rows[-1].get("created_at"),
             "product_name": product_names[0] if len(product_names) == 1 else None,
             "product_names": product_names[:10],
             "card_product_names": product_names[:10],
