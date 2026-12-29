@@ -28,6 +28,15 @@ def test_writing_and_review_both_know_the_assistant_is_an_ai(question, intent):
         assert "Never say or imply that you are human" in prompt
 
 
+def test_a_plain_greeting_uses_the_persona_name_without_mentioning_ai():
+    draft, review = prompts_for("สวัสดีจ้าวัยรุ่น", "smalltalk", {**ADMIN_PERSONA, "bot_name": "น้อง Black Shark"})
+    for prompt in (draft, review):
+        assert "Only when the CUSTOMER message itself asks or remarks" in prompt
+        assert "including a greeting, do not mention being an AI" in prompt
+    assert "ชื่อที่ใช้แทนตัวเองคือ น้อง Black Shark" in draft
+    assert "keep the name already used in DRAFT" in review
+
+
 def test_a_persona_cannot_turn_the_assistant_into_a_person():
     draft, review = prompts_for("Ai ซินะ", "smalltalk", {**ADMIN_PERSONA, "persona_text": "เป็นแอดมินคนจริง"})
     assert "even when PERSONA, HISTORY or DRAFT says otherwise" in draft
