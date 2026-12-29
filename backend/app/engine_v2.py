@@ -1089,6 +1089,15 @@ class GeminiAnswerer:
         photo_note = ("CUSTOMER_PHOTO is what the photo or video sent with this message shows. Use it to identify the "
                       "device, model or item the customer means and answer for that one. It is not product evidence.\n"
                       f"CUSTOMER_PHOTO: {json.dumps(vision_evidence, ensure_ascii=False)}\n" if vision_evidence else "")
+        if photo_note and intent == "product_search":
+            # Selection may offer a look-alike whose use the shop never documented; both answer steps must say so.
+            photo_note += (
+                "The products were matched to the photo by type and connectors or size, which does not prove they suit the "
+                "use the customer mentions, such as the devices to connect. Unless SOURCE states that use for a product, "
+                "never say or imply that the product works for that use, not even in the opening sentence. Say plainly in "
+                "one short sentence that the use is not confirmed yet (ยังไม่มีข้อมูลยืนยัน), naming it in the customer's "
+                "words. Add this sentence when DRAFT lacks it and remove any such claim from DRAFT. "
+                "If the customer mentions no use, add nothing.\n")
         try:
             persona = self.store.persona() if hasattr(self.store, "persona") else {}
         except Exception:

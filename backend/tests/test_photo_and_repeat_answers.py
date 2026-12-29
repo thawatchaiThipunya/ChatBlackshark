@@ -89,6 +89,21 @@ def test_an_item_picked_from_the_photo_is_offered_with_its_unconfirmed_use():
     assert answerer.seen["needs"] == ["ต่อแป้นพิมพ์กับโน้ตบุ๊ก"]
 
 
+def test_the_draft_and_its_review_may_not_claim_a_use_the_shop_never_documented():
+    question, evidence = "มีสายแบบนี้ไหม ใช้ต่อแป้นพิมพ์", "KB_PRODUCT: Acme Cable\nUSB/A To USB/C"
+    rule = "never say or imply that the product works for that use"
+
+    def prompts_for(intent, photo):
+        prompts = []
+        model("มี Acme Cable ครับ", prompts).answer(question, evidence, intent=intent, vision_evidence=photo)
+        assert len(prompts) == 2
+        return prompts
+
+    photo = ["สายสีขาว หัว USB-A และ USB-C"]
+    assert all(rule in prompt for prompt in prompts_for("product_search", photo))
+    assert not any(rule in prompt for prompt in prompts_for("product_info", photo) + prompts_for("product_search", None))
+
+
 def test_a_device_named_only_in_the_photo_can_be_named_in_the_answer():
     text, reason = model("ใช้กับ iPhone 17 ในภาพได้ครับ", []).answer(
         "ใช้กับเครื่องในรูปได้ไหม", "มีพอร์ต USB-C ใช้กับ iPhone ที่มีพอร์ต USB-C", intent="compatibility",
